@@ -1,0 +1,1442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OOM Killer Anatomy — one dmesg, dissected</title>
+<style>
+:root{
+  --bg:#0a0e16; --panel:#111726; --panel2:#0d1420; --panel3:#151d30;
+  --line:#1d2940; --line2:#27344f;
+  --txt:#c9d4e8; --dim:#8291ab; --faint:#5a6780;
+  --oom:#ff6b6b; --oombg:#2a1418;
+  --alloc:#7c9aff; --filemap:#ffc247; --fault:#43d9c0; --user:#a8e05f; --noise:#4a5568;
+  --mono:ui-monospace,'SF Mono','Cascadia Code',Consolas,'JetBrains Mono',monospace;
+  --sans:'Segoe UI',system-ui,-apple-system,Roboto,'Helvetica Neue',sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--sans);font-size:15px;line-height:1.55}
+a{color:#7c9aff;text-decoration:none}
+.wrap{max-width:1180px;margin:0 auto;padding:0 18px}
+code,.mono{font-family:var(--mono)}
+code{color:#d7e2f6;background:#0c1220;border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:.92em}
+
+/* ---------- header / tour ---------- */
+header.top{position:sticky;top:0;z-index:50;background:linear-gradient(180deg,#0a0e16 55%,rgba(10,14,22,.94));border-bottom:1px solid var(--line);padding:10px 0 10px}
+header.top .wrap{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+h1{font-size:20px;margin:0;letter-spacing:.3px}
+h1 .r{color:var(--oom)}
+.sub{color:var(--dim);font-size:12.5px;margin-top:2px}
+.tourctl{display:flex;align-items:center;gap:8px}
+.tbtn{background:var(--panel3);color:var(--txt);border:1px solid var(--line2);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13px}
+.tbtn:hover{border-color:#3b4c73;background:#1a2440}
+.tbtn:disabled{opacity:.35;cursor:default}
+.dots{display:flex;gap:5px}
+.dot{width:9px;height:9px;border-radius:50%;background:#26324c;cursor:pointer;border:0;padding:0}
+.dot.on{background:var(--fault);box-shadow:0 0 8px var(--fault)}
+#narr{background:#0e1524;border:1px solid var(--line);border-left:3px solid var(--fault);border-radius:8px;padding:9px 14px;margin:10px 0 0;font-size:14px;display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}
+#narr b{color:var(--fault);white-space:nowrap}
+#narr span{color:var(--dim)}
+#narr .st{font-size:12px;color:var(--faint);white-space:nowrap;margin-left:auto}
+
+/* ---------- sections ---------- */
+section{padding:34px 0 10px;border-top:1px solid var(--line);margin-top:26px;scroll-margin-top:130px;transition:box-shadow .4s,border-radius .4s}
+section.lit{box-shadow:0 0 0 2px rgba(67,217,192,.5) inset;border-radius:12px;padding-left:14px;padding-right:14px}
+h2{font-size:21px;margin:0 0 4px}
+h2 .n{color:var(--faint);font-weight:400;font-family:var(--mono);font-size:15px;margin-right:8px}
+.lede{color:var(--dim);max-width:880px;margin:6px 0 16px}
+.lede b{color:var(--txt)}
+.logline{font-family:var(--mono);font-size:12.3px;color:#9fb2d4;background:#0c1220;border:1px solid var(--line);border-left:3px solid var(--noise);border-radius:6px;padding:7px 10px;margin:10px 0;white-space:pre-wrap;word-break:break-all}
+.logline .hl{color:var(--oom)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.note{background:#101a2c;border:1px dashed var(--line2);border-radius:10px;padding:10px 14px;color:var(--dim);font-size:13.5px;margin:12px 0}
+.note b{color:var(--txt)}
+.tip{color:var(--faint);font-size:12.5px}
+.tip b{color:var(--dim)}
+
+/* ---------- flow diagram ---------- */
+#flowbox{overflow-x:auto}
+#flow{min-width:980px;display:block}
+.fnode{cursor:pointer}
+.fnode rect{fill:var(--panel3);stroke:var(--line2)}
+.fnode:hover rect{stroke:#4a5c86}
+.fnode text{fill:var(--txt);font-size:12.5px;font-family:var(--sans)}
+.fnode .s{fill:var(--faint);font-size:10.5px}
+.fnode .num{fill:var(--faint);font-size:10px;font-family:var(--mono)}
+.fnode.cur rect{stroke:var(--fault);stroke-width:2}
+
+/* ---------- gfp decoder ---------- */
+.gfprow{display:flex;flex-wrap:wrap;gap:4px;align-items:flex-end;margin:8px 0 4px}
+.bitcell{width:34px;text-align:center}
+.bitcell .sq{height:26px;border-radius:5px;background:#131b2c;border:1px solid var(--line2);display:flex;align-items:center;justify-content:center;color:var(--faint);font-family:var(--mono);font-size:11px;cursor:pointer}
+.bitcell.set .sq{background:#173027;border-color:#2c7a63;color:var(--fault)}
+.bitcell.comp .sq{background:#33260f;border-color:#8a6d1e;color:var(--filemap)}
+.bitcell .bidx{font-size:10px;color:var(--faint);font-family:var(--mono)}
+#gfpinfo{min-height:48px;margin:6px 0}
+#gfpinfo .fn{font-family:var(--mono);color:var(--fault)}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+.chip{background:var(--panel3);border:1px solid var(--line2);border-radius:20px;padding:4px 12px;font-size:12.5px;cursor:pointer;color:var(--dim)}
+.chip:hover{border-color:#4a5c86;color:var(--txt)}
+.chip.on{border-color:var(--fault);color:var(--fault)}
+.meanlist{margin:8px 0 0;padding-left:0;list-style:none}
+.meanlist li{padding:5px 0;border-bottom:1px solid #141d30;display:flex;gap:10px;align-items:baseline}
+.meanlist .f{font-family:var(--mono);color:var(--fault);min-width:180px;font-size:13px}
+.meanlist .m{color:var(--dim);font-size:13.5px}
+
+/* ---------- call trace explorer ---------- */
+#tracegrid{display:grid;grid-template-columns:440px 1fr;gap:16px;align-items:start}
+#framelist{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px;max-height:78vh;overflow-y:auto}
+.ghead{font-size:11px;letter-spacing:1.2px;color:var(--faint);margin:12px 4px 5px;text-transform:uppercase;font-family:var(--mono)}
+.frame{border:1px solid var(--line);border-radius:9px;padding:7px 10px 6px;cursor:pointer;margin:2px 0;background:#0f1523}
+.frame:hover{border-color:#3b4c73}
+.frame.sel{border-color:var(--fault);background:#12203a;box-shadow:0 0 0 1px var(--fault) inset}
+.frame.ghost{border-style:dashed;background:transparent}
+.frame.ghost .fsym{color:var(--faint)}
+.frame .frow{display:flex;gap:8px;align-items:baseline}
+.frame .fsym{font-family:var(--mono);font-size:13.2px;color:#d7e2f6;font-weight:600}
+.frame .foff{font-family:var(--mono);font-size:11px;color:var(--faint)}
+.frame .fmeta{font-size:11.3px;color:var(--faint);margin-top:2px}
+.gb{width:7px;height:7px;border-radius:2px;flex:none;display:inline-block;margin-right:2px;transform:translateY(-1px)}
+.badge{font-family:var(--mono);font-size:10px;padding:1px 7px;border-radius:9px;flex:none}
+.badge.inl{background:#1c2333;color:var(--faint);border:1px dashed #333f5c}
+.badge.usr{background:#14261a;color:var(--user);border:1px solid #2c5a35}
+#detail{position:sticky;top:130px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;min-height:280px}
+#detail h3{margin:0;font-family:var(--mono);font-size:16.5px;color:#e7eefc;word-break:break-all}
+#detail .dfile{font-family:var(--mono);font-size:12.5px;color:var(--filemap)}
+#detail .dlog{margin:10px 0}
+#detail .role{color:var(--dim);font-size:14px;margin:10px 0}
+#detail .role b{color:var(--txt)}
+.xlinks{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
+.xlink{background:#0f1a2e;border:1px solid var(--line2);color:var(--alloc);border-radius:8px;padding:5px 11px;font-size:12.5px;cursor:pointer}
+.xlink:hover{border-color:#3b5aa0}
+pre.code{display:block;background:#0a0f1c;border:1px solid #182238;border-radius:10px;padding:10px 12px;margin:10px 0;overflow-x:auto;font-family:var(--mono);font-size:12.6px;line-height:1.62;color:#c9d4e8}
+pre.code .cl{white-space:pre}
+pre.code .cl:hover{background:#101830}
+pre.code .cfile{display:block;font-size:11px;color:var(--filemap);padding:0 0 5px;border-bottom:1px solid #141d30;margin-bottom:6px;letter-spacing:.4px}
+pre.code .mk{color:#ff8a4c;font-weight:700;margin-left:8px;user-select:none}
+.k{color:#c792ea}.s{color:#a3d977}.num{color:#7fd6e8}.cm{color:#5b6b85;font-style:italic}
+.notes{margin:8px 0 4px;padding:0;list-style:none}
+.notes li{display:flex;gap:9px;padding:6px 4px;border-bottom:1px dashed #1a2440;color:var(--dim);font-size:13px}
+.notes li .n{color:#ff8a4c;font-weight:700;min-width:18px}
+
+/* ---------- mem info ---------- */
+.bigbar{display:flex;height:34px;border-radius:9px;overflow:hidden;border:1px solid var(--line2);margin:8px 0 4px}
+.bigbar .seg{display:flex;align-items:center;justify-content:center;font-size:11px;font-family:var(--mono);color:#0a0e16;min-width:0;overflow:hidden;white-space:nowrap}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12.3px;color:var(--dim);margin-bottom:8px}
+.legend .sw{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;transform:translateY(1px)}
+.legend b{color:#dce6fa}
+.meter{height:22px;border-radius:7px;background:#0c1220;border:1px solid var(--line2);overflow:hidden}
+.meter .fill{height:100%;background:linear-gradient(90deg,#8f2d2d,var(--oom));display:flex;align-items:center;justify-content:flex-end;padding-right:8px;font-family:var(--mono);font-size:11px;color:#ffdada;white-space:nowrap}
+.zonecard{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:14px}
+.zonecard h4{margin:0 0 2px;font-family:var(--mono);font-size:14px;color:#dce6fa}
+.zonecard .zsub{color:var(--faint);font-size:12px;margin-bottom:10px}
+.wmbar{position:relative;height:40px;margin:24px 0 32px}
+.wmtrack{position:absolute;top:8px;left:0;right:0;height:14px;background:#0c1220;border-radius:7px;border:1px solid var(--line2)}
+.wmfill{position:absolute;top:8px;height:14px;border-radius:7px 0 0 7px;background:linear-gradient(90deg,#1d5f4e,var(--fault))}
+.wmark{position:absolute;top:-9px;bottom:-9px;width:2px;background:#55617e}
+.wmark span{position:absolute;bottom:-22px;left:50%;transform:translateX(-50%);font-family:var(--mono);font-size:10.5px;color:var(--faint);white-space:nowrap}
+.wmark.req{background:repeating-linear-gradient(180deg,#ff8a4c 0 4px,transparent 4px 8px)}
+.wmark.req span{color:#ff8a4c}
+.verdict{font-size:12.5px;font-family:var(--mono);border-radius:7px;padding:4px 10px;display:inline-block;margin-top:4px}
+.verdict.fail{background:var(--oombg);color:var(--oom);border:1px solid #57242a}
+.buddy{margin-top:10px}
+.brow{display:grid;grid-template-columns:64px 52px 1fr 130px;gap:8px;align-items:center;margin:3px 0;font-family:var(--mono);font-size:11.5px}
+.brow .cnt{color:#d7e2f6;text-align:right}
+.brow .bar{height:12px;border-radius:4px;background:linear-gradient(90deg,#26455e,#3b6ea0)}
+.brow .bar.zero{background:#301818;border:1px solid #57242a}
+.brow .mts{color:var(--faint);white-space:nowrap}
+.mt{display:inline-block;padding:0 5px;border-radius:4px;font-size:10.5px;margin-right:3px}
+.mt.U{background:#1b2d59;color:var(--alloc)}
+.mt.M{background:#12331f;color:#8ce99a}
+.mt.E{background:#33260f;color:var(--filemap)}
+.statgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:9px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:9px 11px}
+.stat .v{font-family:var(--mono);font-size:14px;color:#dce6fa}
+.stat .k{font-size:11.5px;color:var(--faint)}
+.stat .d{font-size:12px;color:var(--dim);margin-top:3px}
+
+/* ---------- victim ---------- */
+#chart .crow{display:grid;grid-template-columns:185px 1fr 115px;gap:10px;align-items:center;margin:4px 0;cursor:pointer}
+#chart .cname{font-family:var(--mono);font-size:12.5px;color:var(--dim);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#chart .cbar{height:20px;border-radius:5px;background:#20304e;transition:width .5s}
+#chart .cval{font-family:var(--mono);font-size:12px;color:var(--dim)}
+#chart .crow:hover .cbar{background:#2c4470}
+#chart .vic .cname{color:var(--oom);font-weight:700}
+#chart .vic .cbar{background:linear-gradient(90deg,#8f2d2d,var(--oom))}
+table.tasks{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12.3px}
+table.tasks th{position:sticky;top:0;background:var(--panel);color:var(--dim);font-weight:500;text-align:right;padding:7px 8px;border-bottom:1px solid var(--line2);cursor:pointer;white-space:nowrap;z-index:5}
+table.tasks th.l{text-align:left}
+table.tasks th:hover{color:var(--txt)}
+table.tasks td{padding:5px 8px;border-bottom:1px solid #131c2e;text-align:right;white-space:nowrap}
+table.tasks td.l{text-align:left}
+tr.victim td{background:var(--oombg)} tr.victim .tname{color:var(--oom);font-weight:700}
+tr.invoker td{background:#101d33} tr.invoker .tname{color:var(--alloc)}
+tr.excluded td{opacity:.4}
+.tfilter{background:var(--panel2);border:1px solid var(--line2);border-radius:8px;color:var(--txt);padding:6px 12px;font-family:var(--mono);font-size:13px;min-width:220px}
+.simbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
+#simnote{font-size:13.5px;color:var(--dim);margin-bottom:8px}
+#simnote b{color:var(--filemap)}
+#simnote code{font-size:12px}
+
+/* ---------- kill / aftermath ---------- */
+.klt{border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:7px 12px;margin:8px 0;cursor:pointer}
+.klt .ln{color:#9fb2d4;font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-all}
+.klt mark{background:#231a2e;color:#d9a0ff;border-radius:4px;padding:0 4px}
+.klt mark:hover{background:#33254d}
+.klt .hint{color:var(--faint);font-size:11px;margin-top:3px}
+.kexp{display:none;margin-top:8px;color:var(--dim);font-size:13.5px;border-top:1px dashed var(--line2);padding-top:8px}
+.klt.open .kexp{display:block}
+.kexp code{color:var(--filemap)}
+.tline{display:flex;gap:0;margin:16px 0;flex-wrap:wrap}
+.tstep{flex:1;min-width:160px;position:relative;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);border-right:none}
+.tstep:first-child{border-radius:10px 0 0 10px}
+.tstep:last-child{border-radius:0 10px 10px 0;border-right:1px solid var(--line)}
+.tstep .tn{font-family:var(--mono);color:var(--faint);font-size:11px}
+.tstep.done .tn{color:var(--fault)}
+.tstep .tt{font-weight:600;font-size:13px;color:#dce6fa}
+.tstep .td{font-size:12.3px;color:var(--dim)}
+
+footer{border-top:1px solid var(--line);margin-top:40px;padding:20px 0 40px;color:var(--faint);font-size:12.5px}
+.cheat{width:100%;border-collapse:collapse;font-size:12.8px}
+.cheat td{border-bottom:1px solid #141d30;padding:6px 8px;vertical-align:top}
+.cheat .w{font-family:var(--mono);color:#9fb2d4;white-space:pre-wrap;width:42%}
+.cheat .f{font-family:var(--mono);color:var(--filemap);width:27%;white-space:nowrap}
+.cheat .m{color:var(--dim)}
+details.rawlog summary{cursor:pointer;color:var(--dim)}
+details.rawlog pre{font-size:11.6px;color:#9fb2d4;max-height:420px;overflow:auto;background:#0c1220;border:1px solid var(--line);border-radius:8px;padding:10px}
+
+@media(max-width:980px){
+  #tracegrid{grid-template-columns:1fr}
+  #detail{position:static}
+  .grid3{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <div>
+      <h1>OOM Killer Anatomy <span class="r">— one dmesg, dissected</span></h1>
+      <div class="sub">Debian 6.12.95-amd64 · LENOVO 82XT · 16 GB RAM + 4 GB swap · log of Dec 07 19:55:05 · snippets from linux-6.12 sources</div>
+    </div>
+    <div class="tourctl">
+      <button class="tbtn" id="tprev">◀ prev</button>
+      <div class="dots" id="tdots"></div>
+      <button class="tbtn" id="tnext">next ▶</button>
+    </div>
+  </div>
+  <div class="wrap"><div id="narr"></div></div>
+</header>
+
+<main class="wrap">
+
+<!-- ============ 1. STORY ============ -->
+<section id="s-story">
+  <h2><span class="n">1/</span>The story in one breath</h2>
+  <p class="lede">Your agent process <b>pi</b> touched a page of an mmap'd file that wasn't in the page cache yet. The CPU raised a <b>page fault</b>; the kernel tried to allocate one 4 kB page for the page cache — and the machine had nothing left to give: swap 100 % full, page cache down to ~1 MB. After 16 rounds of futile reclaim, the allocator's last resort, the <b>OOM killer</b>, scored every process and shot <b>python3</b> (13.8 GB resident + 2.9 GB in swap).</p>
+  <div class="logline">Dec 07 19:55:05 kernel: pi invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=0
+<b>… 170 lines later …</b>
+kernel: Out of memory: Killed process 27554 (python3) total-vm:17717984kB, anon-rss:14486192kB, …</div>
+  <div class="panel">
+    <div class="tip" style="margin-bottom:6px">Follow the pulse — click any station to jump to its explanation.</div>
+    <div id="flowbox"><svg id="flow" viewBox="0 0 1000 300"></svg></div>
+  </div>
+  <div class="note"><b>Jargon used on this page</b> — <b>page fault</b>: CPU trap raised when a virtual address isn't mapped; <b>folio</b>: the kernel's "1-or-more-pages" object (here a single 4 kB page-cache page); <b>LRU</b>: lists of pages considered for eviction; <b>watermarks</b>: per-zone free-page thresholds (min/low/high); <b>buddy allocator</b>: the free-page distributor; <b>memcg</b>: cgroup memory accounting; <b>kswapd</b>: background reclaim thread.</div>
+</section>
+
+<!-- ============ 2. TRIGGER ============ -->
+<section id="s-trigger">
+  <h2><span class="n">2/</span>The trigger — decoding <code>gfp_mask=0x140cca</code></h2>
+  <p class="lede">Every page allocation carries a <code>gfp_t</code> bitmask ("get free pages" flags) that says <b>how badly</b> the kernel wants the page and what it may do to get it. The OOM header prints the mask of the allocation that failed. Hover the bits, click the chips.</p>
+  <div class="logline">pi invoked oom-killer: <span class="hl">gfp_mask=0x140cca</span>(GFP_HIGHUSER_MOVABLE|__GFP_COMP), <span class="hl">order=0</span>, oom_score_adj=0</div>
+  <div class="panel">
+    <div class="gfprow" id="gfpbits"></div>
+    <div class="tip">bits 0–23, least-significant first · teal = set in 0x140cca · amber = <code>__GFP_COMP</code>, ORed in later by <code>folio_alloc_noprof()</code> — not part of the file mapping's default mask</div>
+    <div id="gfpinfo"><div class="tip">hover or click a bit…</div></div>
+    <div class="chips">
+      <span class="chip" data-bits="1,3,6,7,10,11,20">GFP_HIGHUSER_MOVABLE</span>
+      <span class="chip" data-bits="10,11">__GFP_RECLAIM</span>
+      <span class="chip" data-bits="6,7">__GFP_IO|__GFP_FS</span>
+      <span class="chip" data-bits="3">__GFP_MOVABLE</span>
+      <span class="chip" data-bits="18">__GFP_COMP</span>
+    </div>
+    <ul class="meanlist">
+      <li><span class="f">__GFP_IO + __GFP_FS</span><span class="m">reclaim may start disk I/O and re-enter filesystems — normal for page-cache work</span></li>
+      <li><span class="f">__GFP_RECLAIM</span><span class="m">= DIRECT|KSWAPD: the allocator may sleep, reclaim pages itself, and wake kswapd. Without this bit the OOM killer would never trigger</span></li>
+      <li><span class="f">__GFP_MOVABLE</span><span class="m">take the page from a MIGRATE_MOVABLE pageblock — user/page-cache memory, migratable to fight fragmentation</span></li>
+      <li><span class="f">__GFP_HIGHMEM</span><span class="m">harmless leftover on 64-bit (no highmem zone exists) — it just selects the top usable zone</span></li>
+      <li><span class="f">__GFP_HARDWALL</span><span class="m">strictly respect the task's cpuset memory placement</span></li>
+      <li><span class="f">__GFP_COMP</span><span class="m">"prepare compound-page metadata" — ORed in by <code>folio_alloc_noprof()</code> (mm/mempolicy.c:2347) for every folio allocation</span></li>
+    </ul>
+    <div class="note" style="margin-bottom:0"><b>order=0</b> → 2⁰ = one 4 kB page: even the smallest possible request failed — a problem of <i>quantity</i>, not fragmentation. <b>oom_score_adj=0</b> → the faulting task <code>pi</code> carries no kill-bias (the header prints <code>current</code>'s value, not the victim's).</div>
+  </div>
+</section>
+
+<!-- ============ 3. CALL TRACE ============ -->
+<section id="s-trace">
+  <h2><span class="n">3/</span>The call trace, frame by frame</h2>
+  <p class="lede">A kernel backtrace prints the <b>innermost function first</b> — read it top-down as "who called whom". Everything between the header and <code>Mem-Info:</code> is printed by a <i>reporting</i> function, which is why the OOM machinery sits at the top of the stack it is dumping. Click a frame; dashed entries were <b>inlined by the compiler</b> and got no stack frame of their own — a kernel trace is a witness, not a recording.</p>
+  <div class="logline">Call Trace:
+ &lt;TASK&gt;
+  dump_stack_lvl+0x64/0x80
+  dump_header+0x43/0x1d0
+  oom_kill_process+0xfa/0x200
+  out_of_memory+0x257/0x520
+  __alloc_pages_slowpath.constprop.0+0x67f/0xe00
+  …
+  asm_exc_page_fault+0x26/0x30
+ &lt;/TASK&gt;</div>
+  <div class="simbar">
+    <button class="tbtn" id="autowalk">▶ auto-walk the story (user mode → top of stack)</button>
+    <label class="tip" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="revorder"> execution order (reverse the list)</label>
+  </div>
+  <div id="tracegrid">
+    <div id="framelist"></div>
+    <div id="detail"></div>
+  </div>
+</section>
+
+<!-- ============ 4. MEM INFO ============ -->
+<section id="s-mem">
+  <h2><span class="n">4/</span>Mem-Info — why reclaim starved</h2>
+  <p class="lede">The autopsy the kernel prints <i>right before</i> deciding whom to kill (<code>__show_mem()</code>, mm/show_mem.c:403). It answers one question: <b>could anything have been freed instead of killing?</b> The answer was <b>no</b>.</p>
+  <div class="logline">Mem-Info:
+active_anon:1308376 inactive_anon:2396236  active_file:88 inactive_file:155
+… free:36417 free_pcp:338 …
+Node 0 Normal free:71900kB min:58116kB low:72644kB high:87172kB …
+Node 0 DMA32 free:60456kB … lowmem_reserve[]: 0 0 12961 12961 12961
+Free swap  = 0kB    Total swap = 4194300kB</div>
+
+  <div class="panel">
+    <h3 style="margin:2px 0 8px;font-size:15px">Where 15.2 GiB of RAM went <span class="tip">(first Mem-Info block, units: 4 kB pages)</span></h3>
+    <div class="bigbar" id="membar1"></div>
+    <div class="legend" id="memlegend1"></div>
+    <div class="tip" style="margin:10px 0 2px">…and zoomed ×14 on the non-anonymous remainder (954 MB):</div>
+    <div class="bigbar" id="membar2" style="height:28px"></div>
+    <div class="legend" id="memlegend2"></div>
+    <div class="note"><b>The punchline:</b> anonymous LRU = <b>3,704,612 pages ≈ 14.2 GiB</b>; reclaimable file LRU = <b>243 pages ≈ 1 MB</b>. Reclaim evicts page cache and swaps out anon — but <b>swap was 100 % used</b> and the page cache was already eaten. 16 rounds of direct reclaim → ≈ 0 pages.</div>
+    <div style="display:grid;grid-template-columns:230px 1fr;gap:14px;align-items:center;margin-top:10px">
+      <div><div class="tip">swap device (4 GB)</div>
+        <div class="meter"><div class="fill" style="width:100%">4194300 kB used · 0 kB free</div></div>
+        <div class="tip" style="margin-top:4px">3615 pages in swap cache (in-flight entries)</div></div>
+      <div>
+        <div class="tip" style="margin-bottom:4px">reclaim scoreboard — what could it take?</div>
+        <div class="statgrid" id="reclaimboard"></div>
+      </div>
+    </div>
+  </div>
+
+  <h3 style="font-size:15px;margin:22px 0 4px">Zone cards — watermarks, and why 59 MB free in DMA32 couldn't save you</h3>
+  <p class="tip" style="max-width:900px">RAM is split into zones by <i>physical address</i>. The allocation wanted a Normal-zone page; when a zone fails its watermark the allocator may fall back to a lower zone — but must leave <code>lowmem_reserve</code> free there for users that can only address low memory (32-bit DMA). Tick the box to apply the Normal-class reserve and see each zone's verdict for the <b>final</b> pre-OOM freelist check, which runs at the <b>high</b> watermark:</p>
+  <label style="display:inline-flex;gap:7px;align-items:center;margin:8px 0;cursor:pointer"><input type="checkbox" id="applyres"> view as a <b>Normal-class</b> allocation (add lowmem_reserve[2] to the required threshold)</label>
+  <div class="grid3" id="zonecards"></div>
+  <div class="note"><b>Snapshot caveat:</b> these counters are per-CPU-batched estimates sampled at dump time under <code>oom_lock</code>, milliseconds after the failing attempts — other CPUs keep allocating/freeing meanwhile. E.g. Normal's 71.9 MB free is above <code>min</code> at this instant, yet every retry failed. Treat the numbers as the crime scene, not a frame-by-frame replay.</div>
+
+  <h3 style="font-size:15px;margin:22px 0 4px">Buddy free lists — the per-order inventory</h3>
+  <p class="tip" style="max-width:900px">For each power-of-two block size: how many free blocks exist, and on which <b>migratetype</b> free lists — <span class="mt U">U</span> unmovable, <span class="mt M">M</span> movable, <span class="mt E">E</span> reclaimable (<code>show_migration_types()</code>, mm/show_mem.c:139). Normal has <b>zero</b> blocks ≥ 512 kB — the free memory is shattered into splinters (irrelevant for your order-0 request, but tragic for THP).</p>
+  <div class="grid3" id="buddywrap"></div>
+  <div class="note" style="margin-top:14px"><b>Cross-checks:</b> "6042 total pagecache pages" ≈ file LRU 243 + swap cache 3615 + shmem 661 + misc. "3981917 pages RAM − 97342 pages reserved" = managed RAM (memmap, kernel text, direct-map page tables…). "0 pages HighMem/MovableOnly" — 64-bit x86 has no highmem zone.</div>
+</section>
+
+<!-- ============ 5. VICTIM ============ -->
+<section id="s-victim">
+  <h2><span class="n">5/</span>Choosing the victim — the badness score</h2>
+  <p class="lede">"Badness" is deliberately boring: <b>resident pages + swap pages + page-table pages, plus a user-tunable bias</b>. No ML, no heuristics — predictable enough to tune against. <code>select_bad_process()</code> walks every task in the system and keeps the maximum.</p>
+  <div class="panel" id="badnesspanel"></div>
+  <div class="panel">
+    <div class="simbar" style="margin-top:0">
+      <h3 style="margin:0;font-size:15px;flex:1">Top 12 by badness <span class="tip">(click a bar to find it in the table)</span></h3>
+      <label class="tip" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="logscale"> log scale</label>
+    </div>
+    <div id="chart"></div>
+    <div class="tip">python3: 3,622,116 rss + 743,008 swapents + 8,662 pgtables = <b>4,373,786 points</b> — 4.4× the runner-up. And look at the second tier: the <b>+200/+100 session daemons</b> (xdg-*, gvfs-*, tracker, pipewire…, ≈995K pts each) — systemd deliberately marks your desktop-session services as expendable, so with the bias applied they outrank <i>every</i> adj-0 app: zathura 51K, the two <code>pi</code> agents 35K, their <code>python</code>/<code>node</code> runner children ~48K (~183 MB of swap each, paged out while idle). Untick “apply oom_score_adj” to see the raw ranking.</div>
+  </div>
+  <div class="panel">
+    <div class="simbar" style="margin-top:0">
+      <input class="tfilter" id="tfilter" placeholder="filter by name / pid…">
+      <label class="tip" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="adjtoggle" checked> apply oom_score_adj to points</label>
+      <button class="tbtn" id="protect">🛡 protect python3 (adj = −1000)</button>
+      <button class="tbtn" id="unprotect" style="display:none">↺ undo protection</button>
+    </div>
+    <div id="simnote"></div>
+    <div style="overflow:auto;max-height:520px;border:1px solid var(--line);border-radius:10px">
+      <table class="tasks" id="tasktable"><thead><tr>
+        <th class="l" data-k="pid">pid</th><th class="l" data-k="name">name</th>
+        <th data-k="adj">adj</th><th data-k="total_vm">total_vm</th><th data-k="rss">rss</th>
+        <th data-k="rss_anon">anon</th><th data-k="rss_file">file</th><th data-k="swapents">swap</th>
+        <th data-k="pgtp">pgtbl(pg)</th><th data-k="pts">badness ⬇</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 6. KILL ============ -->
+<section id="s-kill">
+  <h2><span class="n">6/</span>The kill, and what happened after</h2>
+  <p class="lede">Two lines of log. Click the <mark style="background:#231a2e;color:#d9a0ff;padding:0 4px;border-radius:4px">highlighted tokens</mark> to unfold what each means and where it is printed from.</p>
+  <div class="klt" data-k="k1"><div class="ln">kernel: <mark>oom-kill:constraint=CONSTRAINT_NONE</mark>,<mark>nodemask=(null)</mark>,<mark>cpuset=/</mark>,<mark>mems_allowed=0</mark>,<mark>global_oom</mark>,<mark>task_memcg=/user.slice/user-1000.slice/session-2.scope</mark>,task=python3,pid=27554,uid=1000</div><div class="hint">click to expand ▾</div><div class="kexp"></div></div>
+  <div class="klt" data-k="k2"><div class="ln">kernel: Out of memory: Killed process 27554 (python3) <mark>total-vm:17717984kB</mark>, <mark>anon-rss:14486192kB</mark>, file-rss:2272kB, shmem-rss:0kB, UID:1000 <mark>pgtables:34648kB</mark> oom_score_adj:0</div><div class="hint">click to expand ▾</div><div class="kexp"></div></div>
+
+  <div class="panel" id="killpanel"></div>
+
+  <div class="tline">
+    <div class="tstep done"><div class="tn">t=0</div><div class="tt">SIGKILL → python3</div><div class="td">do_send_sig_info(), PIDTYPE_TGID — the whole thread group</div></div>
+    <div class="tstep done"><div class="tn">t=0+</div><div class="tt">TIF_MEMDIE</div><div class="td">may allocate below min watermark — needs memory to exit</div></div>
+    <div class="tstep done"><div class="tn">t≈1ms</div><div class="tt">dump printed</div><div class="td">the 170 lines you are reading (ratelimited: ≤ 1 dump / s)</div></div>
+    <div class="tstep done"><div class="tn">async</div><div class="tt">oom_reaper unmaps</div><div class="td">anon memory freed without waiting for exit</div></div>
+    <div class="tstep"><div class="tn">t≈50ms</div><div class="tt">python3 exits</div><div class="td">exit_mmap() → 13.8 GB RSS + 2.9 GB swap released</div></div>
+    <div class="tstep"><div class="tn">after</div><div class="tt">fault retried</div><div class="td">did_some_progress=1 → allocator retries → folio allocated → file data read → pi's page fault finally completes</div></div>
+  </div>
+  <div class="note"><b>Why it "solved itself":</b> python3 had total_vm 16.9 GiB / anon-rss 13.8 GiB / 2.9 GiB in swap on a 15.4 GB box whose 4 GB swap was already full. Killing it was the only remaining move that freed memory faster than it was being consumed.</div>
+</section>
+
+<!-- ============ 7. CHEAT SHEET ============ -->
+<section id="s-cheat">
+  <h2><span class="n">7/</span>Cheat sheet — every log block ↔ the code that printed it</h2>
+  <div class="panel" style="padding:6px 12px">
+    <table class="cheat" id="cheattbl"></table>
+  </div>
+  <details class="rawlog"><summary>the raw log, for reference</summary><pre id="rawlogpre"></pre></details>
+</section>
+
+<footer class="wrap">
+  Sources: mm/oom_kill.c · mm/page_alloc.c · mm/show_mem.c · mm/filemap.c · mm/memory.c · mm/mempolicy.c · mm/swap_state.c · arch/x86/mm/fault.c · arch/x86/kernel/dumpstack.c · lib/dump_stack.c (linux-6.12). Single self-contained HTML file, zero dependencies. Keyboard: ←/→ tour steps · click everything else.
+</footer>
+</main>
+
+<script id="rawlog-data" type="text/plain">Dec 07 19:55:05 bogon kernel: pi invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=0
+Dec 07 19:55:05 bogon kernel: CPU: 0 UID: 1000 PID: 8920 Comm: pi Tainted: P           OE      6.12.95+deb12-amd64 #1  Debian 6.12.95-1~bpo12+1
+Dec 07 19:55:05 bogon kernel: Tainted: [P]=PROPRIETARY_MODULE, [O]=OOT_MODULE, [E]=UNSIGNED_MODULE
+Dec 07 19:55:05 bogon kernel: Hardware name: LENOVO 82XT/LNVNB161216, BIOS LYCN48WW 01/07/2026
+Dec 07 19:55:05 bogon kernel: Call Trace:
+Dec 07 19:55:05 bogon kernel:  <TASK>
+Dec 07 19:55:05 bogon kernel:  dump_stack_lvl+0x64/0x80
+Dec 07 19:55:05 bogon kernel:  dump_header+0x43/0x1d0
+Dec 07 19:55:05 bogon kernel:  oom_kill_process+0xfa/0x200
+Dec 07 19:55:05 bogon kernel:  out_of_memory+0x257/0x520
+Dec 07 19:55:05 bogon kernel:  __alloc_pages_slowpath.constprop.0+0x67f/0xe00
+Dec 07 19:55:05 bogon kernel:  __alloc_pages_noprof+0x2ef/0x310
+Dec 07 19:55:05 bogon kernel:  alloc_pages_mpol_noprof+0x8f/0x1e0
+Dec 07 19:55:05 bogon kernel:  folio_alloc_noprof+0x5b/0xb0
+Dec 07 19:55:05 bogon kernel:  __filemap_get_folio+0x1ae/0x300
+Dec 07 19:55:05 bogon kernel:  filemap_fault+0x647/0xd40
+Dec 07 19:55:05 bogon kernel:  ? srso_alias_return_thunk+0x5/0xfbef5
+Dec 07 19:55:05 bogon kernel:  __do_fault+0x30/0x170
+Dec 07 19:55:05 bogon kernel:  do_fault+0x2a8/0x4d0
+Dec 07 19:55:05 bogon kernel:  __handle_mm_fault+0x7bb/0xf90
+Dec 07 19:55:05 bogon kernel:  handle_mm_fault+0x180/0x2d0
+Dec 07 19:55:05 bogon kernel:  do_user_addr_fault+0x20c/0x670
+Dec 07 19:55:05 bogon kernel:  exc_page_fault+0x76/0x190
+Dec 07 19:55:05 bogon kernel:  asm_exc_page_fault+0x26/0x30
+Dec 07 19:55:05 bogon kernel: RIP: 0033:0x1429500
+Dec 07 19:55:05 bogon kernel: Code: Unable to access opcode bytes at 0x14294d6.
+Dec 07 19:55:05 bogon kernel: RSP: 002b:00007fff89cd4128 EFLAGS: 00010202
+Dec 07 19:55:05 bogon kernel: RAX: 0000000000000000 RBX: 00000000000000a9 RCX: 00001deb10980139
+Dec 07 19:55:05 bogon kernel: RDX: 0000000000000000 RSI: 0000000000000168 RDI: 000000001ef60000
+Dec 07 19:55:05 bogon kernel: RBP: 00007fff89cd4150 R08: 0000000000000000 R09: 00001131f4f1fdc1
+Dec 07 19:55:05 bogon kernel: R10: 0000000000000000 R11: 0000000000000036 R12: 000000001ef60000
+Dec 07 19:55:05 bogon kernel: R13: 0000000000000168 R14: 00001deb10980139 R15: 0000000000000000
+Dec 07 19:55:05 bogon kernel:  </TASK>
+Dec 07 19:55:05 bogon kernel: Mem-Info:
+Dec 07 19:55:05 bogon kernel: active_anon:1308376 inactive_anon:2396236 isolated_anon:0
+                               active_file:88 inactive_file:155 isolated_file:0
+                               unevictable:1449 dirty:5 writeback:8
+                               slab_reclaimable:15889 slab_unreclaimable:38260
+                               mapped:4268 shmem:661 pagetables:14632
+                               sec_pagetables:1327 bounce:0
+                               kernel_misc_reclaimable:0
+                               free:36417 free_pcp:338 free_cma:0
+Dec 07 19:55:05 bogon kernel: Node 0 active_anon:5233504kB inactive_anon:9584944kB active_file:352kB inactive_file:620kB unevictable:5796kB isolated(anon):0kB isolated(file):0kB mapped:17072kB dirty:20kB writeback:32kB shmem:2644kB shmem_thp:0kB shmem_pmdmapped:0kB anon_thp:110592kB writeback_tmp:0kB kernel_stack:9472kB pagetables:58528kB sec_pagetables:5308kB all_unreclaimable? no
+Dec 07 19:55:05 bogon kernel: Node 0 DMA free:13312kB boost:0kB min:64kB low:80kB high:96kB reserved_highatomic:0KB active_anon:0kB inactive_anon:0kB active_file:0kB inactive_file:0kB unevictable:0kB writepending:0kB present:15992kB managed:15360kB mlocked:0kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB
+Dec 07 19:55:05 bogon kernel: lowmem_reserve[]: 0 2001 14963 14963 14963
+Dec 07 19:55:05 bogon kernel: Node 0 DMA32 free:60456kB boost:0kB min:9396kB low:11744kB high:14092kB reserved_highatomic:0KB active_anon:6028kB inactive_anon:2170796kB active_file:0kB inactive_file:504kB unevictable:0kB writepending:4kB present:2309884kB managed:2243256kB mlocked:0kB bounce:0kB free_pcp:1352kB local_pcp:0kB free_cma:0kB
+Dec 07 19:55:05 bogon kernel: lowmem_reserve[]: 0 0 12961 12961 12961
+Dec 07 19:55:05 bogon kernel: Node 0 Normal free:71900kB boost:0kB min:58116kB low:72644kB high:87172kB reserved_highatomic:0KB active_anon:4006724kB inactive_anon:8634900kB active_file:280kB inactive_file:844kB unevictable:5796kB writepending:48kB present:13601792kB managed:13279684kB mlocked:5796kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB
+Dec 07 19:55:05 bogon kernel: lowmem_reserve[]: 0 0 0 0 0
+Dec 07 19:55:05 bogon kernel: Node 0 DMA: 0*4kB 0*8kB 0*16kB 0*32kB 0*64kB 0*128kB 0*256kB 0*512kB 1*1024kB (U) 2*2048kB (UM) 2*4096kB (M) = 13312kB
+Dec 07 19:55:05 bogon kernel: Node 0 DMA32: 18*4kB (UME) 7*8kB (UM) 76*16kB (UM) 19*32kB (UME) 7*64kB (UME) 9*128kB (UME) 4*256kB (UE) 4*512kB (UE) 6*1024kB (UME) 3*2048kB (UME) 10*4096kB (M) = 59872kB
+Dec 07 19:55:05 bogon kernel: Node 0 Normal: 449*4kB (UME) 493*8kB (UME) 614*16kB (UME) 463*32kB (UME) 265*64kB (UE) 112*128kB (UME) 43*256kB (UE) 0*512kB 0*1024kB 0*2048kB 0*4096kB = 72684kB
+Dec 07 19:55:05 bogon kernel: Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=1048576kB
+Dec 07 19:55:05 bogon kernel: Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=2048kB
+Dec 07 19:55:05 bogon kernel: 6042 total pagecache pages
+Dec 07 19:55:05 bogon kernel: 3615 pages in swap cache
+Dec 07 19:55:05 bogon kernel: Free swap  = 0kB
+Dec 07 19:55:05 bogon kernel: Total swap = 4194300kB
+Dec 07 19:55:05 bogon kernel: 3981917 pages RAM
+Dec 07 19:55:05 bogon kernel: 0 pages HighMem/MovableOnly
+Dec 07 19:55:05 bogon kernel: 97342 pages reserved
+Dec 07 19:55:05 bogon kernel: 0 pages hwpoisoned
+Dec 07 19:55:05 bogon kernel: Tasks state (memory values in pages):
+Dec 07 19:55:05 bogon kernel: [  pid  ]   uid  tgid total_vm      rss rss_anon rss_file rss_shmem pgtables_bytes swapents oom_score_adj name
+Dec 07 19:55:05 bogon kernel: [    487]     0   487    31848      697        0      697         0   241664      224          -250 systemd-journal
+Dec 07 19:55:05 bogon kernel: [    520]     0   520     7308      534       32      502         0    86016      768         -1000 systemd-udevd
+Dec 07 19:55:05 bogon kernel: [    845]   997   845    22649      535        0      535         0    77824      256             0 systemd-timesyn
+Dec 07 19:55:05 bogon kernel: [    874]     0   874    59706     1240        0     1240         0   102400      640             0 accounts-daemon
+Dec 07 19:55:05 bogon kernel: [    876]   104   876     2099      548        0      548         0    53248       64             0 avahi-daemon
+Dec 07 19:55:05 bogon kernel: [    878]     0   878     3242      763        0      763         0    65536      160             0 bluetoothd
+Dec 07 19:55:05 bogon kernel: [    880]     0   880     1654      430        0      430         0    49152       32             0 cron
+Dec 07 19:55:05 bogon kernel: [    881]   100   881     2704      845      160      685         0    69632      192          -900 dbus-daemon
+Dec 07 19:55:05 bogon kernel: [    885]     0   885    57509     1360       96     1264         0    81920        0             0 low-memory-moni
+Dec 07 19:55:05 bogon kernel: [    887]   996   887    77768     1261        0     1261         0   114688      864             0 polkitd
+Dec 07 19:55:05 bogon kernel: [    889]     0   889    59250     1194        0     1194         0    98304      192             0 power-profiles-
+Dec 07 19:55:05 bogon kernel: [    890]     0   890    58319     1270        0     1270         0    90112      160             0 switcheroo-cont
+Dec 07 19:55:05 bogon kernel: [    891]     0   891    12493      809       68      741         0    98304      288             0 systemd-logind
+Dec 07 19:55:05 bogon kernel: [    892]     0   892     4156      673       32      641         0    73728      192             0 systemd-machine
+Dec 07 19:55:05 bogon kernel: [    893]     0   893    98717     1262        0     1262         0   135168      608             0 udisksd
+Dec 07 19:55:05 bogon kernel: [    901]   104   901     2031      227        2      225         0    49152       64             0 avahi-daemon
+Dec 07 19:55:05 bogon kernel: [    937]   113   937     1651      425        2      423         0    57344       64             0 nvidia-persiste
+Dec 07 19:55:05 bogon kernel: [    976]     0   976    64800     1686      288     1398         0   143360      768             0 NetworkManager
+Dec 07 19:55:05 bogon kernel: [    977]     0   977     4363      459        0      459         0    77824      352             0 wpa_supplicant
+Dec 07 19:55:05 bogon kernel: [    993]   116   993      620      361        0      361         0    45056        0             0 uml_switch
+Dec 07 19:55:05 bogon kernel: [   1008]     0  1008    60903     1213        0     1213         0   110592      448             0 ModemManager
+Dec 07 19:55:05 bogon kernel: [   1059]     0  1059    77094     1230        0     1230         0    94208      480             0 lightdm
+Dec 07 19:55:05 bogon kernel: [   1064]     0  1064     3865      591       32      559         0    73728      288         -1000 sshd
+Dec 07 19:55:05 bogon kernel: [   1085]     0  1085  6569671    16349    12516     3242       591   942080     7680             0 Xorg
+Dec 07 19:55:05 bogon kernel: [   1086]     0  1086     1470      404        0      404         0    53248       32             0 agetty
+Dec 07 19:55:05 bogon kernel: [   1153]   109  1153     5677      442        0      442         0    57344       64             0 rtkit-daemon
+Dec 07 19:55:05 bogon kernel: [   1330]     0  1330    58534     1343      128     1215         0    94208      192             0 upowerd
+Dec 07 19:55:05 bogon kernel: [   1341]     0  1341    40605     1646      408     1238         0    86016        0             0 lightdm
+Dec 07 19:55:05 bogon kernel: [   1349]  1000  1349     4932      625       32      593         0    86016      544           100 systemd
+Dec 07 19:55:05 bogon kernel: [   1350]  1000  1350    42401      608      357      251         0    94208      576           100 (sd-pam)
+Dec 07 19:55:05 bogon kernel: [   1365]  1000  1365    17780      749        0      749         0   126976     1408           200 pipewire
+Dec 07 19:55:05 bogon kernel: [   1367]  1000  1367   102899     1283       15     1268         0   303104     1984           200 wireplumber
+Dec 07 19:55:05 bogon kernel: [   1368]  1000  1368     9213      987        0      987         0   102400      960           200 pipewire-pulse
+Dec 07 19:55:05 bogon kernel: [   1370]  1000  1370    59981     1227        0     1227         0   110592      288           200 gnome-keyring-d
+Dec 07 19:55:05 bogon kernel: [   1371]  1000  1371     2435      488        0      488         0    65536      192           200 dbus-daemon
+Dec 07 19:55:05 bogon kernel: [   1379]  1000  1379    59382     1205        0     1205         0   106496      224           200 gvfsd
+Dec 07 19:55:05 bogon kernel: [   1384]  1000  1384    76636     1094       55     1039         0   204800     2240             0 i3
+Dec 07 19:55:05 bogon kernel: [   1386]  1000  1386    95097     1208        0     1208         0    98304      224           200 gvfsd-fuse
+Dec 07 19:55:05 bogon kernel: [   1463]  1000  1463     1928      161       18      143         0    40960      160             0 ssh-agent
+Dec 07 19:55:05 bogon kernel: [   1474]  1000  1474   142720    10508     8915     1593         0   438272     2624             0 fcitx5
+Dec 07 19:55:05 bogon kernel: [   1670]  1000  1670      646      349        0      349         0    49152        0             0 sh
+Dec 07 19:55:05 bogon kernel: [   1676]  1000  1676   155909     2066      827     1239         0   270336     1472             0 nm-applet
+Dec 07 19:55:05 bogon kernel: [   1681]  1000  1681    72206     1115       32     1083         0   114688      544             0 i3bar
+Dec 07 19:55:05 bogon kernel: [   1788]  1000  1788   157356     2275     1043     1232         0   294912     1024           200 tracker-miner-f
+Dec 07 19:55:05 bogon kernel: [   1790]  1000  1790      646      386        0      386         0    45056        0             0 sh
+Dec 07 19:55:05 bogon kernel: [   1792]  1000  1792    58180      639       32      607         0   102400      192             0 i3status
+Dec 07 19:55:05 bogon kernel: [   1796]  1000  1796    77810     1290        0     1290         0   110592      224           200 at-spi-bus-laun
+Dec 07 19:55:05 bogon kernel: [   1809]  1000  1809     2286      651       32      619         0    57344       96           200 dbus-daemon
+Dec 07 19:55:05 bogon kernel: [   1822]   117  1822     7666      494       27      467         0    98304     3136             0 exim4
+Dec 07 19:55:05 bogon kernel: [   1835]  1000  1835    87895     1257        0     1257         0   143360      512           200 gvfs-udisks2-vo
+Dec 07 19:55:05 bogon kernel: [   1843]  1000  1843    69409     1262        0     1262         0   167936     2240           200 gvfs-gphoto2-vo
+Dec 07 19:55:05 bogon kernel: [   1847]  1000  1847    58384     1214        0     1214         0    90112      160           200 gvfs-goa-volume
+Dec 07 19:55:05 bogon kernel: [   1851]  1000  1851   202801     1320        0     1320         0   364544     2720           200 goa-daemon
+Dec 07 19:55:05 bogon kernel: [   1862]  1000  1862    59179     1251        0     1251         0    94208      160           200 xdg-permission-
+Dec 07 19:55:05 bogon kernel: [   1873]  1000  1873    78114     1274        0     1274         0   110592      288           200 goa-identity-se
+Dec 07 19:55:05 bogon kernel: [   1878]  1000  1878    78235     1221        0     1221         0   118784      320           200 gvfs-afc-volume
+Dec 07 19:55:05 bogon kernel: [   1887]  1000  1887    58375     1285        0     1285         0    90112      192           200 gvfs-mtp-volume
+Dec 07 19:55:05 bogon kernel: [   1935]  1000  1935    41118     1230        0     1230         0    90112      224           200 at-spi2-registr
+Dec 07 19:55:05 bogon kernel: [   1947]  1000  1947      646      352        0      352         0    40960        0             0 sh
+Dec 07 19:55:05 bogon kernel: [   1948]  1000  1948    60098      835      265      570         0   233472     1056             0 st
+Dec 07 19:55:05 bogon kernel: [   1951]  1000  1951     3157      458        0      458         0    65536     1504             0 bash
+Dec 07 19:55:05 bogon kernel: [   2180]  1000  2180   134640     1347       63     1284         0   155648      928           200 dunst
+Dec 07 19:55:05 bogon kernel: [   2471]  1000  2471     2005      514        0      514         0    57344       96             0 tmux: client
+Dec 07 19:55:05 bogon kernel: [   2473]  1000  2473     2556      558      269      289         0    61440      128             0 tmux: server
+Dec 07 19:55:05 bogon kernel: [   2474]  1000  2474     3623      545        0      545         0    61440     1632             0 bash
+Dec 07 19:55:05 bogon kernel: [   3239]  1000  3239   172329     1270       65     1205         0   180224      640           200 xdg-desktop-por
+Dec 07 19:55:05 bogon kernel: [   3250]  1000  3250   133523     1232        0     1232         0   139264      192           200 xdg-document-po
+Dec 07 19:55:05 bogon kernel: [   3264]  1000  3264      622      439        0      439         0    49152        0           200 fusermount3
+Dec 07 19:55:05 bogon kernel: [   3268]  1000  3268   349650     2745      770     1399       576   491520     5632           200 xdg-desktop-por
+Dec 07 19:55:05 bogon kernel: [   3287]  1000  3287    84364     1480      128     1352         0   151552      800           200 xdg-desktop-por
+Dec 07 19:55:05 bogon kernel: [   8920]  1000  8920  5594861    12511    11940      571         0  3325952    21984             0 pi
+Dec 07 19:55:05 bogon kernel: [   8953]  1000  8953   103390      612        0      612         0   540672    47008             0 python
+Dec 07 19:55:05 bogon kernel: [   8955]  1000  8955   255194     1019      515      504         0   917504     4032             0 node
+Dec 07 19:55:05 bogon kernel: [   9482]  1000  9482     3494      507        0      507         0    77824     1472             0 bash
+Dec 07 19:55:05 bogon kernel: [   9743]     0  9743     1675      348        0      348         0    53248      160             0 mount.ntfs
+Dec 07 19:55:05 bogon kernel: [   9964]  1000  9964     4281      560        0      560         0    73728     1568             0 vi
+Dec 07 19:55:05 bogon kernel: [  14551]  1000 14551     1735      461       32      429         0    53248       32             0 bash
+Dec 07 19:55:05 bogon kernel: [  14554]  1000 14554 19367333     5432     4089     1315        28  1462272    23136             0 DOVE
+Dec 07 19:55:05 bogon kernel: [  14581]  1000 14581 18371133     1565      240     1325         0   512000     2592             0 WebKitNetworkPr
+Dec 07 19:55:05 bogon kernel: [  14585]  1000 14585 18512321    26521    25112     1302       107  1441792     5603             0 WebKitWebProces
+Dec 07 19:55:05 bogon kernel: [  14625]  1000 14625    39183     1201        0     1201         0    77824      224           200 dconf-service
+Dec 07 19:55:05 bogon kernel: [  14769]  1000 14769   319916     3641     3611       30         0   245760     1264             0 dove-core
+Dec 07 19:55:05 bogon kernel: [  15422]  1000 15422     3178      464        0      464         0    61440     1504             0 bash
+Dec 07 19:55:05 bogon kernel: [  15654]  1000 15654  5594155     3446     2837      609         0  3117056    28192             0 pi
+Dec 07 19:55:05 bogon kernel: [  15686]  1000 15686   103390      506        0      506         0   548864    47264             0 python
+Dec 07 19:55:05 bogon kernel: [  15688]  1000 15688   255195      495       72      423         0   925696     4480             0 node
+Dec 07 19:55:05 bogon kernel: [  16498]  1000 16498    77911     1230        0     1230         0   106496      288           200 gvfsd-trash
+Dec 07 19:55:05 bogon kernel: [  16536]  1000 16536    96416     1312        0     1312         0   110592      288           200 gvfsd-network
+Dec 07 19:55:05 bogon kernel: [  16550]  1000 16550    78436     1311        0     1311         0   118784      288           200 gvfsd-dnssd
+Dec 07 19:55:05 bogon kernel: [  17529]  1000 17529     1753      276        3      273         0    53248       64             0 xclip
+Dec 07 19:55:05 bogon kernel: [  19022]  1000 19022     3494      540        0      540         0    61440     1504             0 bash
+Dec 07 19:55:05 bogon kernel: [  19302]  1000 19302   271563     1615      262     1353         0   868352    49536             0 zathura
+Dec 07 19:55:05 bogon kernel: [  27553]  1000 27553     1736      431        0      431         0    61440       64             0 bash
+Dec 07 19:55:05 bogon kernel: [  27554]  1000 27554  4429496  3622116  3621548      568         0 35479552   743008             0 python3
+Dec 07 19:55:05 bogon kernel: [  27627]     0 27627     1900      513        0      513         0    53248       33             0 cron
+Dec 07 19:55:05 bogon kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/user.slice/user-1000.slice/session-2.scope,task=python3,pid=27554,uid=1000
+Dec 07 19:55:05 bogon kernel: Out of memory: Killed process 27554 (python3) total-vm:17717984kB, anon-rss:14486192kB, file-rss:2272kB, shmem-rss:0kB, UID:1000 pgtables:34648kB oom_score_adj:0
+
+</script>
+<script>
+/* ================= helpers ================= */
+const $ = s => document.querySelector(s);
+const esc = s => (s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const fmtkB = kb => kb>=1048576 ? (kb/1048576).toFixed(2)+' GB' : kb>=1024 ? (kb/1024).toFixed(1)+' MB' : kb+' kB';
+const fmtP = p => p>=1048576 ? (p/1048576).toFixed(2)+'M' : p>=1024 ? Math.round(p/1024)+'K' : ''+p;
+const MARKS = '①②③④⑤⑥⑦⑧⑨';
+
+function hl(line){
+ let s = esc(line);
+ s = s.replace(/(\/\/.*$|\/\*.*?\*\/)/g, "<span class='cm'>$1</span>");
+ s = s.replace(/("[^"]*")/g, "<span class='s'>$1</span>");
+ s = s.replace(/\b(static|struct|return|if|else|while|for|do|goto|void|unsigned|long|const|bool|enum|break|continue|asmlinkage|__visible)\b/g, "<span class='k'>$1</span>");
+ s = s.replace(/\b(0x[0-9a-fA-F]+|\d+)\b/g, "<span class='num'>$1</span>");
+ return s;
+}
+function renderCode(blocks){
+ if(!blocks) return '';
+ return blocks.map(b=>{
+  const notes = Object.entries(b.notes||{}).map(([id,t])=>`<li><span class="n">${MARKS[id-1]||id}</span><span>${t}</span></li>`).join('');
+  return `<pre class="code"><span class="cfile">${esc(b.f)}</span>${
+    b.lines.map(l=>`<div class="cl">${hl(l[0])}${l[1]?'<span class="mk">'+MARKS[l[1]-1]+'</span>':''}</div>`).join('')
+  }</pre>${notes?`<ul class="notes">${notes}</ul>`:''}`;
+ }).join('');
+}
+const xlink = (sec,txt) => `<button class="xlink" data-go="${sec}">${txt}</button>`;
+
+/* ================= gfp decoder ================= */
+const GFP_BITS = [
+ [0,'__GFP_DMA','must come from ZONE_DMA (<16 MB, ancient devices)'],
+ [1,'__GFP_HIGHMEM','prefer high memory (32-bit era; harmless on x86-64)'],
+ [2,'__GFP_DMA32','must come from ZONE_DMA32 (<4 GB, 32-bit DMA)'],
+ [3,'__GFP_MOVABLE','take from a MIGRATE_MOVABLE pageblock (migratable user memory)'],
+ [4,'__GFP_RECLAIMABLE','reclaimable pageblock (movable kernel cache)'],
+ [5,'__GFP_HIGH','high-priority access to emergency reserves'],
+ [6,'__GFP_IO','reclaim may start disk I/O'],
+ [7,'__GFP_FS','reclaim may call into filesystem code'],
+ [8,'__GFP_ZERO','zero the page on allocation'],
+ [9,'(unused 0x200)','—'],
+ [10,'__GFP_DIRECT_RECLAIM','allocator may reclaim synchronously (may sleep)'],
+ [11,'__GFP_KSWAPD_RECLAIM','may wake kswapd background reclaim'],
+ [12,'__GFP_WRITE','initiate writeback of this page'],
+ [13,'__GFP_NOWARN','suppress allocation-failure warnings'],
+ [14,'__GFP_RETRY_MAYFAIL','retry hard, but failure is allowed'],
+ [15,'__GFP_NOFAIL','must never fail (retry forever)'],
+ [16,'__GFP_NORETRY','fail fast instead of retrying'],
+ [17,'__GFP_MEMALLOC','dip into emergency reserves'],
+ [18,'__GFP_COMP','prepare compound (multi-page) metadata — folios'],
+ [19,'__GFP_NOMEMALLOC','do not use reserves'],
+ [20,'__GFP_HARDWALL','strictly respect the cpuset'],
+ [21,'__GFP_THISNODE','local node only, no fallback'],
+ [22,'__GFP_ACCOUNT','charge to kmemcg'],
+ [23,'__GFP_ZEROTAGS','zero KASAN tags'],
+];
+const GFP_SET = new Set([1,3,6,7,10,11,18,20]);
+(function(){
+ const box=$('#gfpbits'), info=$('#gfpinfo');
+ const setBits = set => document.querySelectorAll('.bitcell').forEach((c,i)=>c.classList.toggle('set', set.has(i)));
+ GFP_BITS.forEach(([i,f,d])=>{
+  const cell=document.createElement('div');
+  cell.className='bitcell'+(GFP_SET.has(i)?' set':'')+(i===18?' comp':'');
+  cell.innerHTML=`<div class="sq">${GFP_SET.has(i)?1:0}</div><div class="bidx">${i}</div>`;
+  const show=()=>{info.innerHTML=`<span class="fn">bit ${i} — ${GFP_SET.has(i)?'<b>set</b>':'clear'}: ${f}</span> <span class="tip">${d}</span>`;};
+  cell.onmouseenter=show; cell.onclick=show;
+  box.appendChild(cell);
+ });
+ document.querySelectorAll('.chip').forEach(ch=>{
+  ch.onclick=()=>{
+   const on=ch.classList.contains('on');
+   document.querySelectorAll('.chip').forEach(c=>c.classList.remove('on'));
+   if(on){ setBits(GFP_SET); info.innerHTML='<span class="tip">…hover a bit</span>'; return; }
+   ch.classList.add('on');
+   const bits=ch.dataset.bits.split(',').map(Number);
+   setBits(new Set(bits));
+   info.innerHTML=`<span class="fn">${ch.textContent}</span> <span class="tip">= ${bits.map(b=>GFP_BITS[b][1]).join(' | ')}</span>`;
+  };
+ });
+})();
+
+/* ================= call trace explorer ================= */
+const GROUPS = {
+ oom:    ['the OOM killer — mm/oom_kill.c','var(--oom)'],
+ alloc:  ['buddy allocator — mm/page_alloc.c','var(--alloc)'],
+ folio:  ['folio allocation — mm/filemap.c + mm/mempolicy.c','var(--filemap)'],
+ fault:  ['page-fault path — arch/x86 + mm/memory.c','var(--fault)'],
+ user:   ['user mode','var(--user)'],
+ noise:  ['noise','var(--noise)'],
+};
+const gcol = g => g==='oom'?'var(--oom)':g==='alloc'?'var(--alloc)':g==='folio'?'var(--filemap)':g==='fault'?'var(--fault)':g==='user'?'var(--user)':'var(--noise)';
+
+const F = [
+ {id:'dump_stack_lvl',sym:'dump_stack_lvl',off:'+0x64/0x80',file:'lib/dump_stack.c:69',g:'oom',
+  meta:'the frame that prints the report',
+  log:' dump_stack_lvl+0x64/0x80',
+  role:'The recursion joke of kernel debugging: <b>this frame exists because it is printing itself</b>. <code>dump_header()</code> called <code>dump_stack()</code> to emit the Call Trace block — so the printing machinery appears on top of the stack it is dumping.',
+  code:[{f:'lib/dump_stack.c:69',lines:[
+   ['static void __dump_stack(const char *log_lvl)',0],
+   ['{',0],
+   ['\tdump_stack_print_info(log_lvl);   ',1],
+   ['\tshow_stack(NULL, NULL, log_lvl);  ',2],
+   ['}'],],notes:{
+   1:'the "CPU: 0 UID: 1000 PID: 8920 Comm: pi Tainted: P OE … Hardware name: LENOVO 82XT …" header',
+   2:'"Call Trace:" + the frames. On x86 the unwinder walks the task stack, finds the pt_regs the CPU pushed at trap time, and dumps your <b>userspace</b> registers too (RIP 0x1429500 …) — see the user-mode card at the bottom of the stack list',
+  }}]},
+
+ {id:'dump_header',sym:'dump_header',off:'+0x43/0x1d0',file:'mm/oom_kill.c:461',g:'oom',
+  meta:'prints everything up to "Tasks state"',
+  log:' dump_header+0x43/0x1d0',
+  role:'One function printed the entire first half of your log: the invocation line, the stack trace, the <code>Mem-Info:</code> block, and the task table. Once you know this, the log stops being 170 scary lines and becomes 4 labeled blocks.',
+  code:[{f:'mm/oom_kill.c:461',lines:[
+   ['static void dump_header(struct oom_control *oc)',0],
+   ['{',0],
+   ['\tpr_warn("%s invoked oom-killer: gfp_mask=%#x(%pGg), order=%d, oom_score_adj=%hd\\n",',1],
+   ['\t\t\tcurrent->comm, oc->gfp_mask, &oc->gfp_mask, oc->order,',0],
+   ['\t\t\tcurrent->signal->oom_score_adj);',0],
+   ['\tdump_stack();                                    ',2],
+   ['\t__show_mem(SHOW_MEM_FILTER_NODES, oc->nodemask, gfp_zone(oc->gfp_mask));',3],
+   ['\tif (sysctl_oom_dump_tasks)',0],
+   ['\t\tdump_tasks(oc);                                ',4],
+   ['}'],],notes:{
+   1:'line 1 of the log. current->comm = "pi" — the task whose allocation failed, <b>not</b> the future victim. %pGg renders the mask as GFP_HIGHUSER_MOVABLE|__GFP_COMP',
+   2:'the Call Trace block (frame above)',
+   3:'the Mem-Info block (section 4)',
+   4:'the "Tasks state" table (section 5) — gated by /proc/sys/vm/oom_dump_tasks',
+  }}]},
+
+ {id:'oom_kill_process',sym:'oom_kill_process',off:'+0xfa/0x200',file:'mm/oom_kill.c:1027',g:'oom',
+  meta:'report the kill, then do it',
+  log:' oom_kill_process+0xfa/0x200',
+  role:'The dispatcher between "we decided" and "it\'s dead". It is also <b>the caller of dump_header</b> — everything above this frame in the trace is just reporting; everything below is the path that led here.',
+  code:[{f:'mm/oom_kill.c:1041 (excerpt)',lines:[
+   ['\tif (__ratelimit(&oom_rs)) {              ',1],
+   ['\t\tdump_header(oc);                       ',2],
+   ['\t\tdump_oom_victim(oc, victim);           ',3],
+   ['\t}',0],
+   ['\t…',0],
+   ['\t__oom_kill_process(victim, message);     ',4]
+  ],notes:{
+   1:'a dump costs ~170 console lines — ratelimited to once per second so a memory storm cannot drown the log',
+   2:'everything from "pi invoked oom-killer" down to the task table',
+   3:'prints the one-line "oom-kill:constraint=…" summary (section 6)',
+   4:'the actual killing — SIGKILL, TIF_MEMDIE, oom reaper (section 6)',
+  }}]},
+
+ {id:'out_of_memory',sym:'out_of_memory',off:'+0x257/0x520',file:'mm/oom_kill.c:1113',g:'oom',
+  meta:'the orchestrator',
+  log:' out_of_memory+0x257/0x520',
+  role:'The OOM killer\'s brain. Before killing anything it checks several escape hatches: memory notifiers, "current is already dying", GFP_NOFS-context bail-outs, <code>panic_on_oom</code>, <code>oom_kill_allocating_task</code>. Then it classifies the constraint, scans all tasks, and delegates the kill.',
+  code:[{f:'mm/oom_kill.c:1131 (excerpt)',lines:[
+   ['\tif (!(oc->gfp_mask & __GFP_FS) && !is_memcg_oom(oc))',0],
+   ['\t\treturn true;   /* OOM won\'t help fs-locked contexts */  ',1],
+   ['\toc->constraint = constrained_alloc(oc);           ',2],
+   ['\t…',0],
+   ['\tselect_bad_process(oc);                          ',3],
+   ['\tif (oc->chosen && oc->chosen != (void *)-1UL)',0],
+   ['\t\toom_kill_process(oc, "Out of memory");          ',4]
+  ],notes:{
+   1:'allocations that cannot call into the FS (GFP_NOFS — e.g. while holding a filesystem lock) bail out: killing someone would not unblock them',
+   2:'CONSTRAINT_NONE (yours) = whole-machine shortage. Alternatives: CONSTRAINT_MEMCG (one cgroup hit its limit — a very different fix), CONSTRAINT_CPUSET / CONSTRAINT_MEMORY_POLICY (allocation boxed into a node subset)',
+   3:'walks every task, computes oom_badness, keeps the max — inlined into this frame; see the dashed entries',
+   4:'"Out of memory" is the message string that reaches the last line of your dmesg',
+  }}]},
+
+ {id:'ghost_badness',sym:'select_bad_process / oom_badness',off:'',file:'mm/oom_kill.c:203',g:'oom',ghost:true,
+  meta:'no stack frame — folded into out_of_memory()',
+  log:'(not in the trace — the compiler inlined it)',
+  role:'The scoring engine (section 5 dissects it interactively). It ran, definitely — but the compiler folded it into <code>out_of_memory</code>, so the backtrace shows one frame doing two jobs. Kernel stack traces are witnesses, not recordings.',
+  code:[{f:'mm/oom_kill.c:203',lines:[
+   ['long oom_badness(struct task_struct *p, unsigned long totalpages)',0],
+   ['{',0],
+   ['\tadj = (long)p->signal->oom_score_adj;',0],
+   ['\tif (adj == OOM_SCORE_ADJ_MIN || …)      ',1],
+   ['\t\treturn LONG_MIN;      /* never eligible */',0],
+   ['\tpoints = get_mm_rss(p->mm) + get_mm_counter(p->mm, MM_SWAPENTS)',0],
+   ['\t\t+ mm_pgtables_bytes(p->mm) / PAGE_SIZE;   ',2],
+   ['\tadj *= totalpages / 1000;                     ',3],
+   ['\tpoints += adj;',0],
+   ['\treturn points;',0],
+   ['}'],],notes:{
+   1:'oom_score_adj == −1000 → immortal. That is why sshd −1000, systemd-udevd −1000, dbus −900, journald −250 in your table survive everything',
+   2:'rss + swap + page tables, all in 4 kB pages',
+   3:'each adj point ≈ totalpages/1000 = 4,933 pages on your box',
+  }}]},
+
+ {id:'ghost_mayoom',sym:'__alloc_pages_may_oom',off:'',file:'mm/page_alloc.c:3645',g:'alloc',ghost:true,
+  meta:'no stack frame — folded into __alloc_pages_slowpath()',
+  log:'(not in the trace — the compiler inlined it)',
+  role:'The last checkpoint before a kill. It grabs the global <code>oom_lock</code> (only one CPU may run the OOM killer at a time — the rest back off and retry), does one <i>final</i> freelist check at the high watermark to catch a parallel kill that just freed memory, and runs a gauntlet of bail-outs before pulling the trigger.',
+  code:[{f:'mm/page_alloc.c:3659 (excerpt)',lines:[
+   ['\tif (!mutex_trylock(&oom_lock)) {           ',1],
+   ['\t\t*did_some_progress = 1;  /* someone else is on it */',0],
+   ['\t\tschedule_timeout_uninterruptible(1);',0],
+   ['\t\treturn NULL;',0],
+   ['\t}',0],
+   ['\tpage = get_page_from_freelist((gfp_mask | __GFP_HARDWALL)',0],
+   ['\t\t\t& ~__GFP_DIRECT_RECLAIM, order,',0],
+   ['\t\t\tALLOC_WMARK_HIGH|ALLOC_CPUSET, ac);    ',2],
+   ['\tif (page) goto out;',0],
+   ['\t… /* bail-outs: costly orders, __GFP_RETRY_MAYFAIL, low zones, … */',0],
+   ['\tif (out_of_memory(&oc) || …) {              ',3]
+  ],notes:{
+   1:'only one OOM kill at a time, machine-wide; contenders treat "someone is killing" as progress',
+   2:'one last cheap check at WMARK_HIGH — on your box it failed in all three zones (the zone cards in section 4 show exactly why)',
+   3:'→ out_of_memory() — the frame above',
+  }}]},
+
+ {id:'slowpath',sym:'__alloc_pages_slowpath',off:'+0x67f/0xe00 (constprop)',file:'mm/page_alloc.c:4229',g:'alloc',
+  meta:'the escalation ladder — everything tried before killing',
+  log:' __alloc_pages_slowpath.constprop.0+0x67f/0xe00',
+  role:'The most important frame on the stack. The kernel is contractually obligated to exhaust every peaceful option before it shoots a process — this function <b>is</b> that list of options, in order. On your machine, every rung failed.',
+  code:[{f:'mm/page_alloc.c:4323 (abridged)',lines:[
+   ['alloc_flags = gfp_to_alloc_flags(gfp_mask, order);',0],
+   ['if (alloc_flags & ALLOC_KSWAPD)',0],
+   ['\twake_all_kswapds(order, gfp_mask, ac);         ',1],
+   ['page = get_page_from_freelist(gfp_mask, order, alloc_flags, ac);',2],
+   ['if (page) goto got_pg;',0],
+   ['… /* compaction: only helps order>0 — skipped for your order-0 */',0],
+   ['retry:',0],
+   ['page = __alloc_pages_direct_reclaim(gfp_mask, order, …);   ',3],
+   ['if (page) goto got_pg;',0],
+   ['if (should_reclaim_retry(gfp_mask, order, ac, alloc_flags,',0],
+   ['\t\tdid_some_progress > 0, &no_progress_loops))       ',4],
+   ['\tgoto retry;',0],
+   ['/* Reclaim has failed us, start killing things */          ',5],
+   ['page = __alloc_pages_may_oom(gfp_mask, order, ac, &did_some_progress);',0]
+  ],notes:{
+   1:'wake kswapd on every node — background reclaim while we keep working',
+   2:'retry the freelist with precise flags (cheaper watermark class, OOM reserves, …)',
+   3:'direct reclaim: try_to_free_pages() — evict page cache, swap out anon. On your box: page cache ≈ 1 MB, swap full ⇒ ~0 pages freed, 16 rounds',
+   4:'loop until MAX_RECLAIM_RETRIES (16) — every round must show progress or the counter gives up',
+   5:'the comment says it all. Everything below this line is the OOM branch you are reading about',
+  }}]},
+
+ {id:'alloc_pages',sym:'__alloc_pages_noprof',off:'+0x2ef/0x310',file:'mm/page_alloc.c:4810',g:'alloc',
+  meta:'"the heart of the zoned buddy allocator"',
+  log:' __alloc_pages_noprof+0x2ef/0x310',
+  role:'The single entry point through which the whole kernel gets physical pages. Fastpath: one quick attempt against the per-CPU lists / zone freelist. Miss → the slowpath above. A healthy machine never goes past the first line below.',
+  code:[{f:'mm/page_alloc.c:4846 (excerpt)',lines:[
+   ['page = get_page_from_freelist(alloc_gfp, order, alloc_flags, &ac);',1],
+   ['if (likely(page))',0],
+   ['\treturn page;',0],
+   ['page = __alloc_pages_slowpath(alloc_gfp, order, &ac);             ',2],
+   ['return page;',0]
+  ],notes:{
+   1:'fastpath — one shot, no sleeping',
+   2:'fastpath failed → the 16-rung ladder (frame above)',
+  }}]},
+
+ {id:'mpol',sym:'alloc_pages_mpol_noprof',off:'+0x8f/0x1e0',file:'mm/mempolicy.c:2216',g:'folio',
+  meta:'NUMA-policy wrapper',
+  log:' alloc_pages_mpol_noprof+0x8f/0x1e0',
+  role:'Applies the task\'s memory policy (which nodes it prefers or is bound to) before hitting the allocator. On your single-node laptop it is nearly a pass-through — the <code>mems_allowed=0</code> token in the log is exactly this filter.',
+  code:[{f:'mm/mempolicy.c:2216',lines:[
+   ['struct page *alloc_pages_mpol_noprof(gfp_t gfp, unsigned int order,',0],
+   ['\t\tstruct mempolicy *pol, pgoff_t ilx, int nid)',0],
+   ['{',0],
+   ['\tnodemask_t *nodemask;',0],
+   ['\tnodemask = policy_nodemask(gfp, pol, ilx, &nid);     ',1],
+   ['\t…',0],
+   ['\tpage = __alloc_pages_noprof(gfp, order, nid, nodemask);',0],
+   ['\treturn page;',0],
+   ['}'],],notes:{
+   1:'policy → (node, nodemask). Default unbound policy ⇒ NULL mask = "any node I am allowed on" = node 0 for you',
+  }}]},
+
+ {id:'folio_alloc',sym:'folio_alloc_noprof',off:'+0x5b/0xb0',file:'mm/mempolicy.c:2345',g:'folio',
+  meta:'where __GFP_COMP gets added',
+  log:' folio_alloc_noprof+0x5b/0xb0',
+  role:'A two-line wrapper with a visible fingerprint: it ORs <code>__GFP_COMP</code> into the gfp mask. That is why your log shows <code>GFP_HIGHUSER_MOVABLE<b>|__GFP_COMP</b></code> — the file mapping\'s default mask is only GFP_HIGHUSER_MOVABLE; the COMP bit was added right here, because <b>this allocation is a folio</b> (multi-page-capable object), even though order=0.',
+  code:[{f:'mm/mempolicy.c:2345',lines:[
+   ['struct folio *folio_alloc_noprof(gfp_t gfp, unsigned int order)',0],
+   ['{',0],
+   ['\treturn page_rmappable_folio(',0],
+   ['\t\talloc_pages_noprof(gfp | __GFP_COMP, order));    ',1],
+   ['}'],],notes:{
+   1:'__GFP_COMP = "set up compound-page metadata" (head/tail linkage). Every folio gets it, order-0 included',
+  }}]},
+
+ {id:'get_folio',sym:'__filemap_get_folio',off:'+0x1ae/0x300',file:'mm/filemap.c:1877',g:'folio',
+  meta:'FGP_CREAT — make the page-cache entry',
+  log:' __filemap_get_folio+0x1ae/0x300',
+  role:'The page cache (a per-file index of folios) said "no entry at this offset". With <code>FGP_CREAT</code> this function must now <b>create</b> one: compute the folio order, allocate it (the allocation that OOMed), and insert it. The file\'s data is not in it yet — that is a disk read started afterwards.',
+  code:[{f:'mm/filemap.c:1915 (excerpt)',lines:[
+   ['\tif (!folio && (fgp_flags & FGP_CREAT)) {',0],
+   ['\t\tunsigned int min_order = mapping_min_folio_order(mapping);',0],
+   ['\t\tunsigned int order = max(min_order, FGF_GET_ORDER(fgp_flags));  ',1],
+   ['\t\t…',0],
+   ['\t\tdo {',0],
+   ['\t\t\tfolio = filemap_alloc_folio(alloc_gfp, order);     ',2],
+   ['\t\t\tif (!folio) continue;      /* ENOMEM → retry smaller */',0],
+   ['\t\t\terr = filemap_add_folio(mapping, folio, index, gfp);  ',3],
+   ['\t\t\tif (!err) break;',0],
+   ['\t\t\tfolio_put(folio); folio = NULL;',0],
+   ['\t\t} while (order-- > min_order);',0]
+  ],notes:{
+   1:'order for this file offset — 0 in your case (clamped by the file\'s max folio order and alignment)',
+   2:'→ folio_alloc_noprof → … → __alloc_pages_slowpath → OOM. This is the exact allocation whose failure started everything',
+   3:'insert into the page cache; -EEXIST = a racing task won → retry the lookup',
+  }}]},
+
+ {id:'filemap_fault',sym:'filemap_fault',off:'+0x647/0xd40',file:'mm/filemap.c:3305',g:'folio',
+  meta:'the filesystem\'s fault handler',
+  log:' filemap_fault+0x647/0xd40',
+  role:'Every regular-file VMA gets <code>vm_ops->fault = filemap_fault</code>. It looks up the page-cache folio at the fault\'s file offset; on a miss it creates one and arranges the disk read. A miss is a <b>major fault</b> (PGMAJFAULT) — normally just a slow disk read; fatal only when the machine is out of RAM.',
+  code:[{f:'mm/filemap.c:3357 (excerpt)',lines:[
+   ['vm_fault_t filemap_fault(struct vm_fault *vmf)',0],
+   ['{',0],
+   ['\tstruct file *file = vmf->vma->vm_file;',0],
+   ['\tstruct address_space *mapping = file->f_mapping;',0],
+   ['\t…',0],
+   ['\t\tfolio = __filemap_get_folio(mapping, index,',0],
+   ['\t\t\t\t  FGP_CREAT|FGP_FOR_MMAP,       ',1],
+   ['\t\t\t\t  vmf->gfp_mask);               ',2],
+   ['\t\tif (IS_ERR(folio))',0],
+   ['\t\t\treturn …;   /* ENOMEM → VM_FAULT_OOM */  ',3]
+  ],notes:{
+   1:'create-if-missing, and "mmap wants the folio unlocked"',
+   2:'the gfp_mask that the OOM header printed! It was attached to vmf by __handle_mm_fault() three frames down',
+   3:'on success: folio mapped into the page tables, file data read from disk, fault resolved. Here: failure all the way down',
+  }}]},
+
+ {id:'srso',sym:'? srso_alias_return_thunk+0x5/0xfbef5',off:'',file:'arch/x86 — mitigation artifact',g:'noise',
+  meta:'unreliable frame — not a real call',
+  log:' ? srso_alias_return_thunk+0x5/0xfbef5',
+  role:'The <code>?</code> prefix means the unwinder <i>guessed</i> this frame from leftover stack bytes — it is not trustworthy. <code>srso_alias_return_thunk</code> is part of the SRSO (Speculative Return Stack Overflow, "retbleed"-class) CPU mitigation: a return-address thunk that briefly confuses the stack walker. Read it as static; move on.',
+  code:[]},
+
+ {id:'__do_fault',sym:'__do_fault',off:'+0x30/0x170',file:'mm/memory.c:4855',g:'fault',
+  meta:'generic fault plumbing',
+  log:' __do_fault+0x30/0x170',
+  role:'Generic VMA plumbing: pre-allocate the PTE (page-table leaf) <i>before</i> taking page locks — the source comment is a small essay about a reclaim/writeback deadlock this ordering avoids — then call the VMA\'s own fault method.',
+  code:[{f:'mm/memory.c:4855 (excerpt)',lines:[
+   ['\t/* prealloc pte: lock_page(A) … wait_on_page_writeback deadlock */',0],
+   ['\tif (pmd_none(*vmf->pmd) && !vmf->prealloc_pte) {',0],
+   ['\t\tvmf->prealloc_pte = pte_alloc_one(vma->vm_mm);  ',1],
+   ['\t\tif (!vmf->prealloc_pte)',0],
+   ['\t\t\treturn VM_FAULT_OOM;',0],
+   ['\t}',0],
+   ['\tret = vma->vm_ops->fault(vmf);                   ',2]
+  ],notes:{
+   1:'a page-table allocation that did NOT fail (PTEs come from kernel page-table reserves)',
+   2:'→ filemap_fault. This is how the mm core reaches into the filesystem for file pages',
+  }}]},
+
+ {id:'do_fault',sym:'do_fault',off:'+0x2a8/0x4d0',file:'mm/memory.c:5424',g:'fault',
+  meta:'classify: read / COW / shared fault',
+  log:' do_fault+0x2a8/0x4d0',
+  role:'File faults come in three flavors — read, copy-on-write, shared-write. Yours is the plain one: a <b>read fault</b> (no FAULT_FLAG_WRITE) on a readable mapping — just fetch the page, no copy needed.',
+  code:[{f:'mm/memory.c:5457 (excerpt)',lines:[
+   ['\t} else if (!(vmf->flags & FAULT_FLAG_WRITE))',0],
+   ['\t\tret = do_read_fault(vmf);        ',1],
+   ['\telse if (!(vma->vm_flags & VM_SHARED))',0],
+   ['\t\tret = do_cow_fault(vmf);         /* copy the page for writing */',0],
+   ['\telse',0],
+   ['\t\tret = do_shared_fault(vmf);      /* write into the page cache */',0]
+  ],notes:{
+   1:'read fault → do_read_fault() → __do_fault() → filemap_fault()',
+  }}]},
+
+ {id:'__handle_mm_fault',sym:'__handle_mm_fault',off:'+0x7bb/0xf90',file:'mm/memory.c:5839',g:'fault',
+  meta:'walks the page tables; stamps the gfp mask',
+  log:' __handle_mm_fault+0x7bb/0xf90',
+  role:'Walks the page-table hierarchy (pgd→p4d→pud→pmd) for the faulting address and initializes the <code>vm_fault</code> struct everything above consumes. Two details in this initializer end up in your dmesg: the page offset, and — via <code>__get_fault_gfp_mask()</code> — <b>the gfp_mask printed on line 1</b>.',
+  code:[{f:'mm/memory.c:5842 (excerpt)',lines:[
+   ['\tstruct vm_fault vmf = {',0],
+   ['\t\t.vma = vma,',0],
+   ['\t\t.address = address & PAGE_MASK,',0],
+   ['\t\t.pgoff = linear_page_index(vma, address),    ',1],
+   ['\t\t.gfp_mask = __get_fault_gfp_mask(vma),       ',2],
+   ['\t};',0],
+   ['\t…',0],
+   ['\treturn handle_pte_fault(&vmf);                 ',3]
+  ],notes:{
+   1:'virtual address → offset inside the file — the index filemap_fault looks up in the page cache',
+   2:'__get_fault_gfp_mask() = mapping_gfp_mask(file->f_mapping) | __GFP_FS | __GFP_IO (mm/memory.c:3131). The mapping default is GFP_HIGHUSER_MOVABLE (fs/inode.c:214) — i.e. your 0x140cca minus the __GFP_COMP bit',
+   3:'→ do_pte_missing() → do_fault() (file VMA, PTE absent) — the frames above',
+  }}]},
+
+ {id:'handle_mm_fault',sym:'handle_mm_fault',off:'+0x180/0x2d0',file:'mm/memory.c:6070',g:'fault',
+  meta:'mm-core entry point',
+  log:' handle_mm_fault+0x180/0x2d0',
+  role:'The architecture-independent entry: manages the mmap/VMA lock across retries and calls <code>__handle_mm_fault()</code>. If the fault needs to wait (e.g. for the file read), it returns <code>VM_FAULT_RETRY</code> and the arch code re-faults — a fault can run twice per actual page.',
+  code:[{f:'mm/memory.c:6105 (excerpt)',lines:[
+   ['\tret = __handle_mm_fault(vma, address, flags);',0],
+   ['\t…',0],
+   ['\treturn ret;',0]
+  ],notes:{} }]},
+
+ {id:'do_user_addr_fault',sym:'do_user_addr_fault',off:'+0x20c/0x670',file:'arch/x86/mm/fault.c:1209',g:'fault',
+  meta:'is this address even legal?',
+  log:' do_user_addr_fault+0x20c/0x670',
+  role:'The bouncer: does a VMA actually cover the faulting address? If not → <code>bad_area</code> → SIGSEGV — the "normal" page fault outcome you know from userspace crashes. Yours was covered by a file-backed VMA, so the kernel commits to producing the page.',
+  code:[{f:'arch/x86/mm/fault.c:1327 (abridged)',lines:[
+   ['void do_user_addr_fault(struct pt_regs *regs,',0],
+   ['\t\tunsigned long error_code, unsigned long address)',0],
+   ['{',0],
+   ['\t…',0],
+   ['\tvma = lock_vma_under_rcu(mm, address);   ',1],
+   ['\tif (!vma)',0],
+   ['\t\tgoto lock_mmap;  /* slow path: take mmap_lock, re-find */',0],
+   ['\t…',0],
+   ['\tfault = handle_mm_fault(vma, address, flags | …, regs);  ',2],
+   ['\t…',0]
+  ],notes:{
+   1:'lock-free VMA lookup under RCU — the fast path that decides "legal address, keep going"',
+   2:'→ handle_mm_fault (frame above). regs is passed along — that is your userspace register set from the log',
+  }}]},
+
+ {id:'exc_page_fault',sym:'exc_page_fault',off:'+0x76/0x190',file:'arch/x86/mm/fault.c:1488',g:'fault',
+  meta:'the C entry of trap #14',
+  log:' exc_page_fault+0x76/0x190',
+  role:'First C code after the trap. Reads <b>CR2</b> — the register where the CPU stashed the faulting virtual address — and dispatches user vs kernel addresses.',
+  code:[{f:'arch/x86/mm/fault.c:1474 + 1488 (abridged)',lines:[
+   ['DEFINE_IDTENTRY_RAW_ERRORCODE(exc_page_fault)',0],
+   ['{',0],
+   ['\taddress = cpu_feature_enabled(X86_FEATURE_FRED)',0],
+   ['\t\t? fred_event_data(regs) : read_cr2();      ',1],
+   ['\tstate = irqentry_enter(regs);',0],
+   ['\thandle_page_fault(regs, error_code, address);  ',2],
+   ['\tirqentry_exit(regs, state);',0],
+   ['}',0],
+   ['/* … handle_page_fault(): */',0],
+   ['\tif (unlikely(fault_in_kernel_space(address))',0],
+   ['\t\tdo_kern_addr_fault(regs, error_code, address);',0],
+   ['\telse',0],
+   ['\t\tdo_user_addr_fault(regs, error_code, address);  ',3]],
+   notes:{
+   1:'CR2 = the faulting virtual address. Curiously it never appears in the OOM dump — your log shows RIP and registers, but not the faulted address itself',
+   2:'entry bookkeeping so the fault can sleep safely',
+   3:'userspace address → the frame above',
+  }}]},
+
+ {id:'asm_exc_page_fault',sym:'asm_exc_page_fault',off:'+0x26/0x30',file:'arch/x86/entry/entry_64.S — idtentry macro',g:'fault',
+  meta:'assembly stub — where user meets kernel',
+  log:' asm_exc_page_fault+0x26/0x30',
+  role:'The bottom of the kernel stack — and the top of the story. The CPU pushed an error code and switched to the kernel stack; this stub (generated by <code>DECLARE_IDTENTRY_RAW_ERRORCODE(X86_TRAP_PF, exc_page_fault)</code>, idtentry.h) saves the full user register set as a <code>pt_regs</code> struct and calls the C handler. Those saved registers are exactly the "RIP: 0033:0x1429500 / RAX / RBX / …" block in your log.',
+  code:[{f:'arch/x86/include/asm/idtentry.h — macro, simplified',lines:[
+   ['.macro idtentry vector asm_func c_func has_error_code=1',0],
+   ['\t/* entry_64.S, simplified: */',0],
+   ['\tpush error_code            /* CPU gave us this */',0],
+   ['\tSAVE_ALL                   /* user regs → pt_regs  ',1],
+   ['\tcall c_func                /* → exc_page_fault     ',2],
+   ['.endm'],],notes:{
+   1:'this is why the OOM dump could show your userspace registers: the unwinder later found this pt_regs sitting on the stack (see the user-mode card below the stack list)',
+   2:'vector 14 = page fault. From here on, everything is C',
+  }}]},
+];
+
+const USERCARD = {
+ id:'userregs',sym:'USER MODE — the pt_regs frame',g:'user',
+ meta:'userspace registers, frozen at the trap',
+ log:'RIP: 0033:0x1429500\nCode: Unable to access opcode bytes at 0x14294d6.\nRSP: 002b:00007fff89cd4128 EFLAGS: 00010202\nRAX…R15 (table below)',
+ role:'Below <code>asm_exc_page_fault</code> the stack ends — but the unwinder found the <b>pt_regs</b> this stub saved and printed it (<code>show_regs_if_on_stack()</code>, arch/x86/kernel/dumpstack.c:154). Everything here is your process\'s state at the moment of the fault: <b>0033 / 002b are the user code / data segment selectors (CPL 3 = ring 3)</b> — proof this whole journey started in userspace.',
+ regs:[
+  ['RIP','0x1429500','user instruction pointer — the faulting instruction, in pi\'s JIT/interpreter region (~20 MB, heap-adjacent)'],
+  ['RSP','0x7fff89cd4128','user stack pointer (classic 0x7ff… main-thread stack)'],
+  ['EFLAGS','0x00010202','bit 9 IF = interrupts enabled; bit 16 RF = resume flag (restart the instruction, don\'t re-trap)'],
+  ['RAX','0x0','return-value register, zeroed'],
+  ['RBX','0xa9','169 — small integer, likely a count/size'],
+  ['RCX','0x00001deb10980139','48-bit userspace pointer — looks like a tagged JS value (QuickJS/V8 style)'],
+  ['RDX','0x0','—'],
+  ['RSI','0x168','360 — small integer'],
+  ['RDI','0x000000001ef60000','page-aligned userspace address — buffer-shaped'],
+  ['R12','0x000000001ef60000','callee-saved copy of RDI'],
+  ['R13','0x168','callee-saved copy of RSI'],
+  ['R14','0x00001deb10980139','callee-saved copy of RCX'],
+  ['RBP / R15','0x7fff89cd4150 / 0x0','frame pointer / spare'],
+ ],
+ code:[{f:'arch/x86/kernel/dumpstack.c:113',lines:[
+  ['void show_opcodes(struct pt_regs *regs, const char *loglvl)',0],
+  ['{',0],
+  ['#define PROLOGUE_SIZE 42',0],
+  ['\tunsigned long prologue = regs->ip - PROLOGUE_SIZE;    ',1],
+  ['\t…',0],
+  ['\tif (copy_from_kernel_nofault(opcodes, (u8 *)prologue, OPCODE_BUFSIZE))',0],
+  ['\t\tprintk("%sCode: Unable to access opcode bytes at 0x%lx.\\n", …);  ',2]
+  ],notes:{
+  1:'42 bytes before the faulting RIP: 0x1429500 − 42 = 0x14294d6 — exactly the address in your log',
+  2:'the kernel tried to fetch your code bytes to print a hex/asm context, but that page is not mapped right now (a casualty of the same memory crunch) — so it printed this apology instead',
+ }}],
+};
+
+const list=$('#framelist'), detail=$('#detail');
+const ALL=[...F,USERCARD];
+let selFrame='slowpath', walking=false, walkTimer=null;
+
+function renderList(){
+ const reversed=$('#revorder').checked;
+ const items=reversed?[...ALL].reverse():ALL;
+ let html='', lastG=null;
+ items.forEach(fr=>{
+  if(fr.g!==lastG){html+=`<div class="ghead">${GROUPS[fr.g][0]}</div>`;lastG=fr.g;}
+  html+=`<div class="frame${fr.ghost?' ghost':''}" data-id="${fr.id}">
+    <div class="frow"><span class="gb" style="background:${gcol(fr.g)}"></span>
+    <span class="fsym">${esc(fr.sym)}</span>
+    ${fr.off?`<span class="foff">${esc(fr.off)}</span>`:''}
+    ${fr.ghost?'<span class="badge inl">inlined</span>':''}
+    ${fr.id==='userregs'?'<span class="badge usr">user</span>':''}</div>
+    <div class="fmeta">${esc(fr.meta)}</div></div>`;
+ });
+ list.innerHTML=html;
+ list.querySelectorAll('.frame').forEach(el=>{el.onclick=()=>{stopWalk();select(el.dataset.id,false);};});
+ list.querySelector(`.frame[data-id="${selFrame}"]`)?.classList.add('sel');
+}
+function select(id,scrollList){
+ selFrame=id;
+ list.querySelectorAll('.frame').forEach(el=>el.classList.toggle('sel',el.dataset.id===id));
+ const fr=ALL.find(f=>f.id===id);
+ detail.innerHTML=`
+  <div class="tip" style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span class="gb" style="background:${gcol(fr.g)};width:10px;height:10px;border-radius:3px"></span>${GROUPS[fr.g][0]}</div>
+  <h3>${esc(fr.sym)} ${fr.off?`<span style="font-size:12px;color:var(--faint);font-family:var(--mono)">${esc(fr.off)}</span>`:''}</h3>
+  <div class="dfile">${esc(fr.file)}</div>
+  <div class="logline dlog">${esc(fr.log)}</div>
+  <div class="role">${fr.role}</div>
+  ${renderCode(fr.code||[])}
+  ${fr.regs?`<table class="cheat">${fr.regs.map(r=>`<tr><td class="f" style="width:90px">${r[0]}</td><td class="f" style="color:#7fd6e8;width:160px">${r[1]}</td><td class="m">${r[2]}</td></tr>`).join('')}</table>`:''}
+  <div class="xlinks">${xlink('s-mem','Mem-Info ⌁')}${xlink('s-victim','badness ⌁')}${xlink('s-kill','the kill ⌁')}</div>`;
+ if(scrollList) list.querySelector(`.frame[data-id="${id}"]`)?.scrollIntoView({block:'nearest'});
+}
+$('#revorder').onchange=renderList;
+
+/* auto-walk: outermost (user) → innermost (dump) */
+const WALK=['userregs','asm_exc_page_fault','exc_page_fault','do_user_addr_fault','handle_mm_fault','__handle_mm_fault','do_fault','__do_fault','filemap_fault','get_folio','folio_alloc_noprof','alloc_pages_mpol_noprof','__alloc_pages_noprof','slowpath','ghost_mayoom','out_of_memory','ghost_badness','oom_kill_process','dump_header','dump_stack_lvl'];
+function startWalk(){
+ walking=true; $('#autowalk').textContent='⏸ stop walk';
+ let i=0;
+ const step=()=>{
+  if(!walking) return;
+  if(i>=WALK.length){stopWalk();return;}
+  select(WALK[i++],true);
+ };
+ step();
+ walkTimer=setInterval(step,2400);
+}
+function stopWalk(){
+ if(!walking && !walkTimer) return;
+ walking=false; if(walkTimer){clearInterval(walkTimer);walkTimer=null;}
+ $('#autowalk').textContent='▶ auto-walk the story (user mode → top of stack)';
+}
+$('#autowalk').onclick=()=>{ walking?stopWalk():startWalk(); };
+renderList();
+select('slowpath',false);
+
+/* delegated clicks for xlinks */
+detail.addEventListener('click',e=>{
+ const b=e.target.closest('.xlink');
+ if(b){document.getElementById(b.dataset.go)?.scrollIntoView();document.getElementById(b.dataset.go)?.classList.add('lit');}
+});
+
+/* ================= flow diagram ================= */
+(function(){
+ const svg=$('#flow');
+ const FLOW = [
+  {t:'#PF trap',s:'pi touches an unmapped · file page · RIP 0x1429500',c:'user',go:'userregs'},
+  {t:'trap entry',s:'CPU → pt_regs · asm_exc_page_fault',c:'fault',go:'asm_exc_page_fault'},
+  {t:'VMA found',s:'legal address, file-backed · read fault',c:'fault',go:'do_user_addr_fault'},
+  {t:'filemap_fault',s:'page-cache MISS · FGP_CREAT',c:'folio',go:'filemap_fault'},
+  {t:'alloc 1 folio',s:'order-0 · GFP_HIGHUSER_MOVABLE|__GFP_COMP',c:'folio',go:'folio_alloc'},
+  {t:'fastpath ✗',s:'buddy freelist fails · watermark check',c:'alloc',go:'alloc_pages'},
+  {t:'slowpath ladder',s:'kswapd + direct reclaim ×16 · ≈0 pages freed',c:'alloc',go:'slowpath'},
+  {t:'may_oom ✗',s:'final WMARK_HIGH check · fails in all 3 zones',c:'alloc',go:'ghost_mayoom'},
+  {t:'out_of_memory',s:'score 95 tasks · python3 = 4.37M pts',c:'oom',go:'out_of_memory'},
+  {t:'SIGKILL python3',s:'TIF_MEMDIE + oom reaper · 16.7 GB released',c:'oom',go:'oom_kill_process'},
+  {t:'retry ✓',s:'folio allocated, file read · fault completes',c:'fault',go:'filemap_fault'},
+ ];
+ const COL={user:'#a8e05f',fault:'#43d9c0',folio:'#ffc247',alloc:'#7c9aff',oom:'#ff6b6b'};
+ const X = i => 95 + i*164;                    /* 6 columns */
+ let nodes='';
+ FLOW.forEach((n,i)=>{
+  const row = i<6 ? 0 : 1;
+  const col = row===0 ? i : 5-(i-6);           /* row 2 runs right→left */
+  const x = X(col), y = row===0 ? 62 : 210;
+  nodes += `<g class="fnode" data-go="${n.go}">
+    <rect x="${x-82}" y="${y-30}" width="164" height="60" rx="9"/>
+    <text x="${x-70}" y="${y-10}">${esc(n.t)}</text>
+    <text class="s" x="${x-70}" y="${y+10}">${esc(n.s)}</text>
+    <text class="num" x="${x+68}" y="${y-16}">${i+1}</text>
+    <circle cx="${x-70}" cy="${y-14}" r="3.5" fill="${COL[n.c]}"/></g>`;
+ });
+ const pts=[[X(0),62],[X(1),62],[X(2),62],[X(3),62],[X(4),62],[X(5),62],[X(5),210],[X(4),210],[X(3),210],[X(2),210],[X(1),210]];
+ const pathd='M'+pts.map(p=>p.join(' ')).join(' L ');
+ svg.innerHTML=`
+  <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#41506f"/></marker></defs>
+  <path d="${pathd}" fill="none" stroke="#2c3a58" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arr)"/>
+  <circle r="6" fill="#43d9c0"><animateMotion dur="13s" repeatCount="indefinite" path="${pathd}"/></circle>
+  <circle r="10" fill="none" stroke="#43d9c0" stroke-width="1" opacity=".5"><animateMotion dur="13s" repeatCount="indefinite" path="${pathd}"/></circle>
+  ${nodes}`;
+ svg.querySelectorAll('.fnode').forEach(g=>{
+  g.onclick=()=>{
+   document.getElementById('s-trace').scrollIntoView();
+   select(g.dataset.go,true);
+   svg.querySelectorAll('.fnode').forEach(x=>x.classList.remove('cur'));
+   g.classList.add('cur');
+  };
+ });
+})();
+
+/* ================= mem info ================= */
+const MEM = {
+ bar1:[['anonymous LRU',3704612,'#c94f4f','evictable only via swap — and swap is full'],
+       ['kernel + reserved + misc',240888,'#5a6780','slab, pagetables, memmap, text…'],
+       ['free',36417,'#43d9c0','142 MB (incl. 338 pages in per-CPU lists)']],
+ bar2:[['free',36417,'#43d9c0',''],
+       ['page cache (file LRU)',243,'#ffc247','reclaim\'s favorite food — 1 MB left'],
+       ['shmem',661,'#e5b25d','tmpfs'],
+       ['slab reclaimable',15889,'#7c9aff',''],
+       ['pagetables',15959,'#9a8cff','all processes\' PTEs/PMDs'],
+       ['slab unreclaimable',38260,'#4a5c86',''],
+       ['kernel stacks + other',164077,'#3a4458','incl. 97342 pages "reserved" (memmap, kernel text…)']],
+ reclaim:[['file LRU','243 pages','✗ nothing left','already devoured'],
+          ['swap free','0 kB','✗ 100 % full','anon pages cannot be swapped out'],
+          ['swap cache','3615 pages','·','in-flight swap entries'],
+          ['dirty + writeback','13 pages','·','no writeback backlog to wait for'],
+          ['slab reclaimable','15889 pages','◐ 62 MB','would only postpone'],
+          ['unevictable','1449 pages','✗','mlocked — untouchable']],
+ zones:[
+  {name:'Normal',sub:'the allocation\'s home zone · 12.7 GiB managed',free:71900,min:58116,low:72644,high:87172,res:0,
+   lr:[0,0,0,0,0],present:13601792,managed:13279684,
+   note:'71.9 MB free — but under <b>low</b> (72.6 MB), with page cache gone and swap full, 16 reclaim rounds made no progress.',
+   buddy:[[449,'UME'],[493,'UME'],[614,'UME'],[463,'UME'],[265,'UE'],[112,'UME'],[43,'UE'],[0,''],[0,''],[0,''],[0,'']]},
+  {name:'DMA32',sub:'fallback zone · 2.1 GiB managed, below 4 GB',free:60456,min:9396,low:11744,high:14092,res:12961,
+   lr:[0,0,12961,12961,12961],present:2309884,managed:2243256,
+   note:'The trap: this zone holds 59 MB of real free memory, but a <i>Normal-class</i> allocation may not push it below low+reserve — those pages are protected for 32-bit-DMA-only users.',
+   buddy:[[18,'UME'],[7,'UM'],[76,'UM'],[19,'UME'],[7,'UME'],[9,'UME'],[4,'UE'],[4,'UE'],[6,'UME'],[3,'UME'],[10,'M']]},
+  {name:'DMA',sub:'last resort · 15 MB, below 16 MB',free:13312,min:64,low:80,high:96,res:14963,
+   lr:[0,2001,14963,14963,14963],present:15992,managed:15360,
+   note:'Almost empty, and the reserve for Normal-class allocations (14,963 pages) makes it untouchable anyway.',
+   buddy:[[0,''],[0,''],[0,''],[0,''],[0,''],[0,''],[0,''],[0,''],[1,'U'],[2,'UM'],[2,'M']]},
+ ],
+};
+(function(){
+ function bar(el,legend,segs,total,label){
+  el.innerHTML=segs.filter(s=>s[1]>0).map(s=>`<div class="seg" style="width:${Math.max(s[1]/total*100,.8)}%;background:${s[2]}" title="${esc(s[0])}: ${fmtP(s[1])} pages">${s[1]/total>.09?esc(label(s)):''}</div>`).join('');
+  legend.innerHTML=segs.map(s=>`<span><span class="sw" style="background:${s[2]}"></span>${s[0]} <b>${fmtP(s[1])} pg</b> <span style="color:var(--faint)">${s[3]||''}</span></span>`).join('');
+ }
+ bar($('#membar1'),$('#memlegend1'),MEM.bar1,3981917,s=>fmtkB(s[1]*4));
+ const sum2=MEM.bar2.reduce((a,s)=>a+s[1],0);
+ bar($('#membar2'),$('#memlegend2'),MEM.bar2,sum2,s=>fmtkB(s[1]*4));
+ $('#reclaimboard').innerHTML=MEM.reclaim.map(r=>`<div class="stat"><div class="k">${r[0]} · ${r[2]}</div><div class="v">${r[1]}</div><div class="d">${r[3]}</div></div>`).join('');
+
+ const wrap=$('#zonecards');
+ function renderZones(){
+  const apply=$('#applyres').checked;
+  wrap.innerHTML=MEM.zones.map(z=>{
+   const resK=apply?z.res*4:0;
+   const scale=Math.max(z.high*1.15+resK, z.free*1.03);
+   const px=v=>Math.min(v/scale*100,100);
+   const req=z.high+resK, pass=z.free>=req;
+   return `<div class="zonecard">
+    <h4>Node 0 ${z.name}</h4><div class="zsub">${z.sub} · present ${fmtkB(z.present)} · managed ${fmtkB(z.managed)}</div>
+    <div class="tip">free <b style="color:var(--fault)">${fmtkB(z.free)}</b> vs watermarks (kB):</div>
+    <div class="wmbar">
+     <div class="wmtrack"></div>
+     <div class="wmfill" style="width:${px(z.free)}%"></div>
+     <div class="wmark" style="left:${px(z.min)}%"><span>min ${z.min}</span></div>
+     <div class="wmark" style="left:${px(z.low)}%"><span>low ${z.low}</span></div>
+     <div class="wmark" style="left:${px(z.high)}%"><span>high ${z.high}</span></div>
+     ${apply?`<div class="wmark req" style="left:${px(req)}%"><span>+reserve ${fmtkB(resK)}</span></div>`:''}
+    </div>
+    <div class="tip" style="margin:30px 0 6px">lowmem_reserve[]: ${z.lr.join(' · ')} ${z.res?`→ Normal-class allocs must leave <b>${z.res} pg (${fmtkB(z.res*4)})</b> extra free here`:'(nothing above Normal)'}</div>
+    <span class="verdict fail" style="${pass?'background:#12242a;color:var(--fault);border-color:#1d4a44':''}">${pass?'final WMARK_HIGH check: PASS':'final WMARK_HIGH check: FAIL'} — free ${z.free} ${pass?'≥':'&lt;'} required ${req} kB</span>
+    <div class="tip" style="margin-top:8px">${z.note}</div>
+   </div>`;
+  }).join('');
+ }
+ $('#applyres').onchange=renderZones; renderZones();
+
+ $('#buddywrap').innerHTML=MEM.zones.map(z=>`
+  <div class="zonecard"><h4>Node 0 ${z.name}</h4>
+  <div class="zsub">free blocks per order · <span class="mt U">U</span><span class="mt M">M</span><span class="mt E">E</span> = non-empty migratetype lists</div>
+  <div class="buddy">${z.buddy.map((b,ord)=>{
+   const sz=4<<ord, cnt=b[0], mts=b[1];
+   return `<div class="brow"><span>${fmtkB(sz)}</span><span class="cnt">${cnt}×</span>
+    <div class="bar ${cnt?'zero':''}" style="width:${cnt?Math.max(Math.sqrt(cnt)/Math.sqrt(620)*100,4):0}%;${cnt?'':'height:6px;'}"></div>
+    <span class="mts">${mts?[...mts].map(m=>`<span class="mt ${m}">${m}</span>`).join(''):'— none'}</span></div>`;
+  }).join('')}</div></div>`).join('');
+})();
+
+/* ================= victim section ================= */
+const TASKS = [{"pid": 487, "uid": 0, "tgid": 487, "total_vm": 31848, "rss": 697, "rss_anon": 0, "rss_file": 697, "rss_shmem": 0, "pgtables": 241664, "swapents": 224, "adj": -250, "name": "systemd-journal"}, {"pid": 520, "uid": 0, "tgid": 520, "total_vm": 7308, "rss": 534, "rss_anon": 32, "rss_file": 502, "rss_shmem": 0, "pgtables": 86016, "swapents": 768, "adj": -1000, "name": "systemd-udevd"}, {"pid": 845, "uid": 997, "tgid": 845, "total_vm": 22649, "rss": 535, "rss_anon": 0, "rss_file": 535, "rss_shmem": 0, "pgtables": 77824, "swapents": 256, "adj": 0, "name": "systemd-timesyn"}, {"pid": 874, "uid": 0, "tgid": 874, "total_vm": 59706, "rss": 1240, "rss_anon": 0, "rss_file": 1240, "rss_shmem": 0, "pgtables": 102400, "swapents": 640, "adj": 0, "name": "accounts-daemon"}, {"pid": 876, "uid": 104, "tgid": 876, "total_vm": 2099, "rss": 548, "rss_anon": 0, "rss_file": 548, "rss_shmem": 0, "pgtables": 53248, "swapents": 64, "adj": 0, "name": "avahi-daemon"}, {"pid": 878, "uid": 0, "tgid": 878, "total_vm": 3242, "rss": 763, "rss_anon": 0, "rss_file": 763, "rss_shmem": 0, "pgtables": 65536, "swapents": 160, "adj": 0, "name": "bluetoothd"}, {"pid": 880, "uid": 0, "tgid": 880, "total_vm": 1654, "rss": 430, "rss_anon": 0, "rss_file": 430, "rss_shmem": 0, "pgtables": 49152, "swapents": 32, "adj": 0, "name": "cron"}, {"pid": 881, "uid": 100, "tgid": 881, "total_vm": 2704, "rss": 845, "rss_anon": 160, "rss_file": 685, "rss_shmem": 0, "pgtables": 69632, "swapents": 192, "adj": -900, "name": "dbus-daemon"}, {"pid": 885, "uid": 0, "tgid": 885, "total_vm": 57509, "rss": 1360, "rss_anon": 96, "rss_file": 1264, "rss_shmem": 0, "pgtables": 81920, "swapents": 0, "adj": 0, "name": "low-memory-moni"}, {"pid": 887, "uid": 996, "tgid": 887, "total_vm": 77768, "rss": 1261, "rss_anon": 0, "rss_file": 1261, "rss_shmem": 0, "pgtables": 114688, "swapents": 864, "adj": 0, "name": "polkitd"}, {"pid": 889, "uid": 0, "tgid": 889, "total_vm": 59250, "rss": 1194, "rss_anon": 0, "rss_file": 1194, "rss_shmem": 0, "pgtables": 98304, "swapents": 192, "adj": 0, "name": "power-profiles-"}, {"pid": 890, "uid": 0, "tgid": 890, "total_vm": 58319, "rss": 1270, "rss_anon": 0, "rss_file": 1270, "rss_shmem": 0, "pgtables": 90112, "swapents": 160, "adj": 0, "name": "switcheroo-cont"}, {"pid": 891, "uid": 0, "tgid": 891, "total_vm": 12493, "rss": 809, "rss_anon": 68, "rss_file": 741, "rss_shmem": 0, "pgtables": 98304, "swapents": 288, "adj": 0, "name": "systemd-logind"}, {"pid": 892, "uid": 0, "tgid": 892, "total_vm": 4156, "rss": 673, "rss_anon": 32, "rss_file": 641, "rss_shmem": 0, "pgtables": 73728, "swapents": 192, "adj": 0, "name": "systemd-machine"}, {"pid": 893, "uid": 0, "tgid": 893, "total_vm": 98717, "rss": 1262, "rss_anon": 0, "rss_file": 1262, "rss_shmem": 0, "pgtables": 135168, "swapents": 608, "adj": 0, "name": "udisksd"}, {"pid": 901, "uid": 104, "tgid": 901, "total_vm": 2031, "rss": 227, "rss_anon": 2, "rss_file": 225, "rss_shmem": 0, "pgtables": 49152, "swapents": 64, "adj": 0, "name": "avahi-daemon"}, {"pid": 937, "uid": 113, "tgid": 937, "total_vm": 1651, "rss": 425, "rss_anon": 2, "rss_file": 423, "rss_shmem": 0, "pgtables": 57344, "swapents": 64, "adj": 0, "name": "nvidia-persiste"}, {"pid": 976, "uid": 0, "tgid": 976, "total_vm": 64800, "rss": 1686, "rss_anon": 288, "rss_file": 1398, "rss_shmem": 0, "pgtables": 143360, "swapents": 768, "adj": 0, "name": "NetworkManager"}, {"pid": 977, "uid": 0, "tgid": 977, "total_vm": 4363, "rss": 459, "rss_anon": 0, "rss_file": 459, "rss_shmem": 0, "pgtables": 77824, "swapents": 352, "adj": 0, "name": "wpa_supplicant"}, {"pid": 993, "uid": 116, "tgid": 993, "total_vm": 620, "rss": 361, "rss_anon": 0, "rss_file": 361, "rss_shmem": 0, "pgtables": 45056, "swapents": 0, "adj": 0, "name": "uml_switch"}, {"pid": 1008, "uid": 0, "tgid": 1008, "total_vm": 60903, "rss": 1213, "rss_anon": 0, "rss_file": 1213, "rss_shmem": 0, "pgtables": 110592, "swapents": 448, "adj": 0, "name": "ModemManager"}, {"pid": 1059, "uid": 0, "tgid": 1059, "total_vm": 77094, "rss": 1230, "rss_anon": 0, "rss_file": 1230, "rss_shmem": 0, "pgtables": 94208, "swapents": 480, "adj": 0, "name": "lightdm"}, {"pid": 1064, "uid": 0, "tgid": 1064, "total_vm": 3865, "rss": 591, "rss_anon": 32, "rss_file": 559, "rss_shmem": 0, "pgtables": 73728, "swapents": 288, "adj": -1000, "name": "sshd"}, {"pid": 1085, "uid": 0, "tgid": 1085, "total_vm": 6569671, "rss": 16349, "rss_anon": 12516, "rss_file": 3242, "rss_shmem": 591, "pgtables": 942080, "swapents": 7680, "adj": 0, "name": "Xorg"}, {"pid": 1086, "uid": 0, "tgid": 1086, "total_vm": 1470, "rss": 404, "rss_anon": 0, "rss_file": 404, "rss_shmem": 0, "pgtables": 53248, "swapents": 32, "adj": 0, "name": "agetty"}, {"pid": 1153, "uid": 109, "tgid": 1153, "total_vm": 5677, "rss": 442, "rss_anon": 0, "rss_file": 442, "rss_shmem": 0, "pgtables": 57344, "swapents": 64, "adj": 0, "name": "rtkit-daemon"}, {"pid": 1330, "uid": 0, "tgid": 1330, "total_vm": 58534, "rss": 1343, "rss_anon": 128, "rss_file": 1215, "rss_shmem": 0, "pgtables": 94208, "swapents": 192, "adj": 0, "name": "upowerd"}, {"pid": 1341, "uid": 0, "tgid": 1341, "total_vm": 40605, "rss": 1646, "rss_anon": 408, "rss_file": 1238, "rss_shmem": 0, "pgtables": 86016, "swapents": 0, "adj": 0, "name": "lightdm"}, {"pid": 1349, "uid": 1000, "tgid": 1349, "total_vm": 4932, "rss": 625, "rss_anon": 32, "rss_file": 593, "rss_shmem": 0, "pgtables": 86016, "swapents": 544, "adj": 100, "name": "systemd"}, {"pid": 1350, "uid": 1000, "tgid": 1350, "total_vm": 42401, "rss": 608, "rss_anon": 357, "rss_file": 251, "rss_shmem": 0, "pgtables": 94208, "swapents": 576, "adj": 100, "name": "(sd-pam)"}, {"pid": 1365, "uid": 1000, "tgid": 1365, "total_vm": 17780, "rss": 749, "rss_anon": 0, "rss_file": 749, "rss_shmem": 0, "pgtables": 126976, "swapents": 1408, "adj": 200, "name": "pipewire"}, {"pid": 1367, "uid": 1000, "tgid": 1367, "total_vm": 102899, "rss": 1283, "rss_anon": 15, "rss_file": 1268, "rss_shmem": 0, "pgtables": 303104, "swapents": 1984, "adj": 200, "name": "wireplumber"}, {"pid": 1368, "uid": 1000, "tgid": 1368, "total_vm": 9213, "rss": 987, "rss_anon": 0, "rss_file": 987, "rss_shmem": 0, "pgtables": 102400, "swapents": 960, "adj": 200, "name": "pipewire-pulse"}, {"pid": 1370, "uid": 1000, "tgid": 1370, "total_vm": 59981, "rss": 1227, "rss_anon": 0, "rss_file": 1227, "rss_shmem": 0, "pgtables": 110592, "swapents": 288, "adj": 200, "name": "gnome-keyring-d"}, {"pid": 1371, "uid": 1000, "tgid": 1371, "total_vm": 2435, "rss": 488, "rss_anon": 0, "rss_file": 488, "rss_shmem": 0, "pgtables": 65536, "swapents": 192, "adj": 200, "name": "dbus-daemon"}, {"pid": 1379, "uid": 1000, "tgid": 1379, "total_vm": 59382, "rss": 1205, "rss_anon": 0, "rss_file": 1205, "rss_shmem": 0, "pgtables": 106496, "swapents": 224, "adj": 200, "name": "gvfsd"}, {"pid": 1384, "uid": 1000, "tgid": 1384, "total_vm": 76636, "rss": 1094, "rss_anon": 55, "rss_file": 1039, "rss_shmem": 0, "pgtables": 204800, "swapents": 2240, "adj": 0, "name": "i3"}, {"pid": 1386, "uid": 1000, "tgid": 1386, "total_vm": 95097, "rss": 1208, "rss_anon": 0, "rss_file": 1208, "rss_shmem": 0, "pgtables": 98304, "swapents": 224, "adj": 200, "name": "gvfsd-fuse"}, {"pid": 1463, "uid": 1000, "tgid": 1463, "total_vm": 1928, "rss": 161, "rss_anon": 18, "rss_file": 143, "rss_shmem": 0, "pgtables": 40960, "swapents": 160, "adj": 0, "name": "ssh-agent"}, {"pid": 1474, "uid": 1000, "tgid": 1474, "total_vm": 142720, "rss": 10508, "rss_anon": 8915, "rss_file": 1593, "rss_shmem": 0, "pgtables": 438272, "swapents": 2624, "adj": 0, "name": "fcitx5"}, {"pid": 1670, "uid": 1000, "tgid": 1670, "total_vm": 646, "rss": 349, "rss_anon": 0, "rss_file": 349, "rss_shmem": 0, "pgtables": 49152, "swapents": 0, "adj": 0, "name": "sh"}, {"pid": 1676, "uid": 1000, "tgid": 1676, "total_vm": 155909, "rss": 2066, "rss_anon": 827, "rss_file": 1239, "rss_shmem": 0, "pgtables": 270336, "swapents": 1472, "adj": 0, "name": "nm-applet"}, {"pid": 1681, "uid": 1000, "tgid": 1681, "total_vm": 72206, "rss": 1115, "rss_anon": 32, "rss_file": 1083, "rss_shmem": 0, "pgtables": 114688, "swapents": 544, "adj": 0, "name": "i3bar"}, {"pid": 1788, "uid": 1000, "tgid": 1788, "total_vm": 157356, "rss": 2275, "rss_anon": 1043, "rss_file": 1232, "rss_shmem": 0, "pgtables": 294912, "swapents": 1024, "adj": 200, "name": "tracker-miner-f"}, {"pid": 1790, "uid": 1000, "tgid": 1790, "total_vm": 646, "rss": 386, "rss_anon": 0, "rss_file": 386, "rss_shmem": 0, "pgtables": 45056, "swapents": 0, "adj": 0, "name": "sh"}, {"pid": 1792, "uid": 1000, "tgid": 1792, "total_vm": 58180, "rss": 639, "rss_anon": 32, "rss_file": 607, "rss_shmem": 0, "pgtables": 102400, "swapents": 192, "adj": 0, "name": "i3status"}, {"pid": 1796, "uid": 1000, "tgid": 1796, "total_vm": 77810, "rss": 1290, "rss_anon": 0, "rss_file": 1290, "rss_shmem": 0, "pgtables": 110592, "swapents": 224, "adj": 200, "name": "at-spi-bus-laun"}, {"pid": 1809, "uid": 1000, "tgid": 1809, "total_vm": 2286, "rss": 651, "rss_anon": 32, "rss_file": 619, "rss_shmem": 0, "pgtables": 57344, "swapents": 96, "adj": 200, "name": "dbus-daemon"}, {"pid": 1822, "uid": 117, "tgid": 1822, "total_vm": 7666, "rss": 494, "rss_anon": 27, "rss_file": 467, "rss_shmem": 0, "pgtables": 98304, "swapents": 3136, "adj": 0, "name": "exim4"}, {"pid": 1835, "uid": 1000, "tgid": 1835, "total_vm": 87895, "rss": 1257, "rss_anon": 0, "rss_file": 1257, "rss_shmem": 0, "pgtables": 143360, "swapents": 512, "adj": 200, "name": "gvfs-udisks2-vo"}, {"pid": 1843, "uid": 1000, "tgid": 1843, "total_vm": 69409, "rss": 1262, "rss_anon": 0, "rss_file": 1262, "rss_shmem": 0, "pgtables": 167936, "swapents": 2240, "adj": 200, "name": "gvfs-gphoto2-vo"}, {"pid": 1847, "uid": 1000, "tgid": 1847, "total_vm": 58384, "rss": 1214, "rss_anon": 0, "rss_file": 1214, "rss_shmem": 0, "pgtables": 90112, "swapents": 160, "adj": 200, "name": "gvfs-goa-volume"}, {"pid": 1851, "uid": 1000, "tgid": 1851, "total_vm": 202801, "rss": 1320, "rss_anon": 0, "rss_file": 1320, "rss_shmem": 0, "pgtables": 364544, "swapents": 2720, "adj": 200, "name": "goa-daemon"}, {"pid": 1862, "uid": 1000, "tgid": 1862, "total_vm": 59179, "rss": 1251, "rss_anon": 0, "rss_file": 1251, "rss_shmem": 0, "pgtables": 94208, "swapents": 160, "adj": 200, "name": "xdg-permission-"}, {"pid": 1873, "uid": 1000, "tgid": 1873, "total_vm": 78114, "rss": 1274, "rss_anon": 0, "rss_file": 1274, "rss_shmem": 0, "pgtables": 110592, "swapents": 288, "adj": 200, "name": "goa-identity-se"}, {"pid": 1878, "uid": 1000, "tgid": 1878, "total_vm": 78235, "rss": 1221, "rss_anon": 0, "rss_file": 1221, "rss_shmem": 0, "pgtables": 118784, "swapents": 320, "adj": 200, "name": "gvfs-afc-volume"}, {"pid": 1887, "uid": 1000, "tgid": 1887, "total_vm": 58375, "rss": 1285, "rss_anon": 0, "rss_file": 1285, "rss_shmem": 0, "pgtables": 90112, "swapents": 192, "adj": 200, "name": "gvfs-mtp-volume"}, {"pid": 1935, "uid": 1000, "tgid": 1935, "total_vm": 41118, "rss": 1230, "rss_anon": 0, "rss_file": 1230, "rss_shmem": 0, "pgtables": 90112, "swapents": 224, "adj": 200, "name": "at-spi2-registr"}, {"pid": 1947, "uid": 1000, "tgid": 1947, "total_vm": 646, "rss": 352, "rss_anon": 0, "rss_file": 352, "rss_shmem": 0, "pgtables": 40960, "swapents": 0, "adj": 0, "name": "sh"}, {"pid": 1948, "uid": 1000, "tgid": 1948, "total_vm": 60098, "rss": 835, "rss_anon": 265, "rss_file": 570, "rss_shmem": 0, "pgtables": 233472, "swapents": 1056, "adj": 0, "name": "st"}, {"pid": 1951, "uid": 1000, "tgid": 1951, "total_vm": 3157, "rss": 458, "rss_anon": 0, "rss_file": 458, "rss_shmem": 0, "pgtables": 65536, "swapents": 1504, "adj": 0, "name": "bash"}, {"pid": 2180, "uid": 1000, "tgid": 2180, "total_vm": 134640, "rss": 1347, "rss_anon": 63, "rss_file": 1284, "rss_shmem": 0, "pgtables": 155648, "swapents": 928, "adj": 200, "name": "dunst"}, {"pid": 2471, "uid": 1000, "tgid": 2471, "total_vm": 2005, "rss": 514, "rss_anon": 0, "rss_file": 514, "rss_shmem": 0, "pgtables": 57344, "swapents": 96, "adj": 0, "name": "tmux: client"}, {"pid": 2473, "uid": 1000, "tgid": 2473, "total_vm": 2556, "rss": 558, "rss_anon": 269, "rss_file": 289, "rss_shmem": 0, "pgtables": 61440, "swapents": 128, "adj": 0, "name": "tmux: server"}, {"pid": 2474, "uid": 1000, "tgid": 2474, "total_vm": 3623, "rss": 545, "rss_anon": 0, "rss_file": 545, "rss_shmem": 0, "pgtables": 61440, "swapents": 1632, "adj": 0, "name": "bash"}, {"pid": 3239, "uid": 1000, "tgid": 3239, "total_vm": 172329, "rss": 1270, "rss_anon": 65, "rss_file": 1205, "rss_shmem": 0, "pgtables": 180224, "swapents": 640, "adj": 200, "name": "xdg-desktop-por"}, {"pid": 3250, "uid": 1000, "tgid": 3250, "total_vm": 133523, "rss": 1232, "rss_anon": 0, "rss_file": 1232, "rss_shmem": 0, "pgtables": 139264, "swapents": 192, "adj": 200, "name": "xdg-document-po"}, {"pid": 3264, "uid": 1000, "tgid": 3264, "total_vm": 622, "rss": 439, "rss_anon": 0, "rss_file": 439, "rss_shmem": 0, "pgtables": 49152, "swapents": 0, "adj": 200, "name": "fusermount3"}, {"pid": 3268, "uid": 1000, "tgid": 3268, "total_vm": 349650, "rss": 2745, "rss_anon": 770, "rss_file": 1399, "rss_shmem": 576, "pgtables": 491520, "swapents": 5632, "adj": 200, "name": "xdg-desktop-por"}, {"pid": 3287, "uid": 1000, "tgid": 3287, "total_vm": 84364, "rss": 1480, "rss_anon": 128, "rss_file": 1352, "rss_shmem": 0, "pgtables": 151552, "swapents": 800, "adj": 200, "name": "xdg-desktop-por"}, {"pid": 8920, "uid": 1000, "tgid": 8920, "total_vm": 5594861, "rss": 12511, "rss_anon": 11940, "rss_file": 571, "rss_shmem": 0, "pgtables": 3325952, "swapents": 21984, "adj": 0, "name": "pi"}, {"pid": 8953, "uid": 1000, "tgid": 8953, "total_vm": 103390, "rss": 612, "rss_anon": 0, "rss_file": 612, "rss_shmem": 0, "pgtables": 540672, "swapents": 47008, "adj": 0, "name": "python"}, {"pid": 8955, "uid": 1000, "tgid": 8955, "total_vm": 255194, "rss": 1019, "rss_anon": 515, "rss_file": 504, "rss_shmem": 0, "pgtables": 917504, "swapents": 4032, "adj": 0, "name": "node"}, {"pid": 9482, "uid": 1000, "tgid": 9482, "total_vm": 3494, "rss": 507, "rss_anon": 0, "rss_file": 507, "rss_shmem": 0, "pgtables": 77824, "swapents": 1472, "adj": 0, "name": "bash"}, {"pid": 9743, "uid": 0, "tgid": 9743, "total_vm": 1675, "rss": 348, "rss_anon": 0, "rss_file": 348, "rss_shmem": 0, "pgtables": 53248, "swapents": 160, "adj": 0, "name": "mount.ntfs"}, {"pid": 9964, "uid": 1000, "tgid": 9964, "total_vm": 4281, "rss": 560, "rss_anon": 0, "rss_file": 560, "rss_shmem": 0, "pgtables": 73728, "swapents": 1568, "adj": 0, "name": "vi"}, {"pid": 14551, "uid": 1000, "tgid": 14551, "total_vm": 1735, "rss": 461, "rss_anon": 32, "rss_file": 429, "rss_shmem": 0, "pgtables": 53248, "swapents": 32, "adj": 0, "name": "bash"}, {"pid": 14554, "uid": 1000, "tgid": 14554, "total_vm": 19367333, "rss": 5432, "rss_anon": 4089, "rss_file": 1315, "rss_shmem": 28, "pgtables": 1462272, "swapents": 23136, "adj": 0, "name": "DOVE"}, {"pid": 14581, "uid": 1000, "tgid": 14581, "total_vm": 18371133, "rss": 1565, "rss_anon": 240, "rss_file": 1325, "rss_shmem": 0, "pgtables": 512000, "swapents": 2592, "adj": 0, "name": "WebKitNetworkPr"}, {"pid": 14585, "uid": 1000, "tgid": 14585, "total_vm": 18512321, "rss": 26521, "rss_anon": 25112, "rss_file": 1302, "rss_shmem": 107, "pgtables": 1441792, "swapents": 5603, "adj": 0, "name": "WebKitWebProces"}, {"pid": 14625, "uid": 1000, "tgid": 14625, "total_vm": 39183, "rss": 1201, "rss_anon": 0, "rss_file": 1201, "rss_shmem": 0, "pgtables": 77824, "swapents": 224, "adj": 200, "name": "dconf-service"}, {"pid": 14769, "uid": 1000, "tgid": 14769, "total_vm": 319916, "rss": 3641, "rss_anon": 3611, "rss_file": 30, "rss_shmem": 0, "pgtables": 245760, "swapents": 1264, "adj": 0, "name": "dove-core"}, {"pid": 15422, "uid": 1000, "tgid": 15422, "total_vm": 3178, "rss": 464, "rss_anon": 0, "rss_file": 464, "rss_shmem": 0, "pgtables": 61440, "swapents": 1504, "adj": 0, "name": "bash"}, {"pid": 15654, "uid": 1000, "tgid": 15654, "total_vm": 5594155, "rss": 3446, "rss_anon": 2837, "rss_file": 609, "rss_shmem": 0, "pgtables": 3117056, "swapents": 28192, "adj": 0, "name": "pi"}, {"pid": 15686, "uid": 1000, "tgid": 15686, "total_vm": 103390, "rss": 506, "rss_anon": 0, "rss_file": 506, "rss_shmem": 0, "pgtables": 548864, "swapents": 47264, "adj": 0, "name": "python"}, {"pid": 15688, "uid": 1000, "tgid": 15688, "total_vm": 255195, "rss": 495, "rss_anon": 72, "rss_file": 423, "rss_shmem": 0, "pgtables": 925696, "swapents": 4480, "adj": 0, "name": "node"}, {"pid": 16498, "uid": 1000, "tgid": 16498, "total_vm": 77911, "rss": 1230, "rss_anon": 0, "rss_file": 1230, "rss_shmem": 0, "pgtables": 106496, "swapents": 288, "adj": 200, "name": "gvfsd-trash"}, {"pid": 16536, "uid": 1000, "tgid": 16536, "total_vm": 96416, "rss": 1312, "rss_anon": 0, "rss_file": 1312, "rss_shmem": 0, "pgtables": 110592, "swapents": 288, "adj": 200, "name": "gvfsd-network"}, {"pid": 16550, "uid": 1000, "tgid": 16550, "total_vm": 78436, "rss": 1311, "rss_anon": 0, "rss_file": 1311, "rss_shmem": 0, "pgtables": 118784, "swapents": 288, "adj": 200, "name": "gvfsd-dnssd"}, {"pid": 17529, "uid": 1000, "tgid": 17529, "total_vm": 1753, "rss": 276, "rss_anon": 3, "rss_file": 273, "rss_shmem": 0, "pgtables": 53248, "swapents": 64, "adj": 0, "name": "xclip"}, {"pid": 19022, "uid": 1000, "tgid": 19022, "total_vm": 3494, "rss": 540, "rss_anon": 0, "rss_file": 540, "rss_shmem": 0, "pgtables": 61440, "swapents": 1504, "adj": 0, "name": "bash"}, {"pid": 19302, "uid": 1000, "tgid": 19302, "total_vm": 271563, "rss": 1615, "rss_anon": 262, "rss_file": 1353, "rss_shmem": 0, "pgtables": 868352, "swapents": 49536, "adj": 0, "name": "zathura"}, {"pid": 27553, "uid": 1000, "tgid": 27553, "total_vm": 1736, "rss": 431, "rss_anon": 0, "rss_file": 431, "rss_shmem": 0, "pgtables": 61440, "swapents": 64, "adj": 0, "name": "bash"}, {"pid": 27554, "uid": 1000, "tgid": 27554, "total_vm": 4429496, "rss": 3622116, "rss_anon": 3621548, "rss_file": 568, "rss_shmem": 0, "pgtables": 35479552, "swapents": 743008, "adj": 0, "name": "python3"}, {"pid": 27627, "uid": 0, "tgid": 27627, "total_vm": 1900, "rss": 513, "rss_anon": 0, "rss_file": 513, "rss_shmem": 0, "pgtables": 53248, "swapents": 33, "adj": 0, "name": "cron"}];
+const TOTALPAGES = 3884575 + 1048575;          /* managed RAM + swap, in pages */
+const ADJSCALE = Math.floor(TOTALPAGES/1000);  /* 4933 pages per adj point */
+let adjApplied=true, pythonProtected=false, sortK='pts', sortDir=-1;
+
+function badness(t){
+ if(adjApplied && t.adj===-1000) return null;                    /* LONG_MIN: ineligible */
+ const pts = t.rss + t.swapents + Math.floor(t.pgtables/4096);
+ return adjApplied ? pts + t.adj*ADJSCALE : pts;
+}
+const tableData = () => TASKS.map(t=>({...t, pts:badness(t)}));
+const nextVictim = () => tableData().filter(t=>t.pts!==null).sort((a,b)=>b.pts-a.pts)[0];
+
+(function(){
+ function drawChart(){
+  const log=$('#logscale').checked;
+  const rows=tableData().filter(t=>t.pts!==null).sort((a,b)=>b.pts-a.pts).slice(0,12);
+  const max=rows[0].pts;
+  $('#chart').innerHTML=rows.map(r=>{
+   const w=log?Math.max(Math.log10(r.pts+1)/Math.log10(max+1)*100,1.5):Math.max(r.pts/max*100,.3);
+   return `<div class="crow ${r.pid===27554?'vic':''}" data-pid="${r.pid}">
+    <span class="cname">${esc(r.name)} <span style="color:var(--faint)">${r.pid}</span></span>
+    <div class="cbar" style="width:${w}%"></div>
+    <span class="cval">${r.pts.toLocaleString()} pts</span></div>`;
+  }).join('');
+  $('#chart').querySelectorAll('.crow').forEach(el=>el.onclick=()=>{
+   $('#tfilter').value=el.dataset.pid; renderTable();
+   $('#tasktable').scrollIntoView();
+  });
+ }
+ const tb=$('#tasktable tbody');
+ function renderTable(){
+  const q=$('#tfilter').value.trim().toLowerCase();
+  let rows=tableData();
+  if(q) rows=rows.filter(t=>t.name.toLowerCase().includes(q)||String(t.pid).includes(q));
+  const key=t=>{
+   if(sortK==='pts') return t.pts===null?-Infinity:t.pts;
+   if(sortK==='pgtp') return Math.floor(t.pgtables/4096);
+   if(sortK==='name') return t.name;
+   return t[sortK];
+  };
+  rows.sort((a,b)=>{const va=key(a),vb=key(b);return (va<vb?-1:va>vb?1:0)*sortDir;});
+  tb.innerHTML=rows.map(t=>`<tr class="${t.pid===27554?'victim':''} ${t.pid===8920?'invoker':''} ${t.pts===null?'excluded':''}">
+   <td class="l">${t.pid}</td><td class="l tname">${esc(t.name)}${t.pid===27554&&pythonProtected?' 🛡':''}${t.pid===8920?' ← invoked the OOM killer':''}</td>
+   <td>${t.adj}</td><td>${t.total_vm.toLocaleString()}</td><td>${t.rss.toLocaleString()}</td>
+   <td>${t.rss_anon.toLocaleString()}</td><td>${t.rss_file.toLocaleString()}</td>
+   <td>${t.swapents.toLocaleString()}</td><td>${Math.floor(t.pgtables/4096).toLocaleString()}</td>
+   <td style="color:${t.pts===null?'var(--faint)':'#dce6fa'}">${t.pts===null?'excluded':t.pts.toLocaleString()}</td></tr>`).join('');
+  const nv=nextVictim();
+  $('#simnote').innerHTML = pythonProtected
+   ? `🛡 python3 is now <b>immortal</b> (adj −1000 → <code>LONG_MIN</code> in <code>oom_badness()</code>). Recomputed ranking: the next victim would be <b>${esc(nv.name)}</b> (pid ${nv.pid}, ${nv.pts.toLocaleString()} pts — ${fmtkB(nv.swapents*4)} of it sitting in swap). Not a random pick: the +100/+200 <i>session daemons</i> are systemd's designated cannon fodder — they die long before any adj-0 app of yours (zathura 51K, the pi agents 35K).`
+   : `All ${TASKS.length} tasks from the log, units = 4 kB pages · click headers to sort · <b>totalpages</b> for the adj formula = ${TOTALPAGES.toLocaleString()} (managed RAM+swap) → 1 adj point = ${ADJSCALE} pages`;
+ }
+ document.querySelectorAll('#tasktable th').forEach(th=>{
+  th.onclick=()=>{const k=th.dataset.k; if(sortK===k)sortDir*=-1; else{sortK=k;sortDir=k==='name'?1:-1;} renderTable();};
+ });
+ $('#tfilter').oninput=renderTable;
+ $('#adjtoggle').onchange=e=>{adjApplied=e.target.checked;drawChart();renderTable();};
+ $('#protect').onclick=()=>{pythonProtected=true;TASKS.find(t=>t.pid===27554).adj=-1000;
+  $('#protect').style.display='none';$('#unprotect').style.display='';drawChart();renderTable();};
+ $('#unprotect').onclick=()=>{pythonProtected=false;TASKS.find(t=>t.pid===27554).adj=0;
+  $('#protect').style.display='';$('#unprotect').style.display='none';drawChart();renderTable();};
+ drawChart(); renderTable();
+})();
+
+/* badness + kill code panels */
+$('#badnesspanel').innerHTML =
+ `<h3 style="margin:2px 0 6px;font-size:15px">oom_badness() — the whole formula</h3>`+
+ renderCode([{f:'mm/oom_kill.c:203',lines:[
+  ['long oom_badness(struct task_struct *p, unsigned long totalpages)',0],
+  ['{',0],
+  ['\tlong points, adj;',0],
+  ['\tadj = (long)p->signal->oom_score_adj;',0],
+  ['\tif (adj == OOM_SCORE_ADJ_MIN || …)          ',1],
+  ['\t\treturn LONG_MIN;                          /* never eligible */',0],
+  ['\tpoints = get_mm_rss(p->mm) + get_mm_counter(p->mm, MM_SWAPENTS)',0],
+  ['\t\t+ mm_pgtables_bytes(p->mm) / PAGE_SIZE;   ',2],
+  ['\tadj *= totalpages / 1000;                   ',3],
+  ['\tpoints += adj;',0],
+  ['\treturn points;',0],
+  ['}'],],notes:{
+  1:'adj == −1000 (OOM_SCORE_ADJ_MIN) → LONG_MIN = never eligible',
+  2:'rss + swapents + page-table pages — all in 4 kB pages',
+  3:'totalpages = managed RAM + swap = 4,933,150 here → 1 adj point = 4,933 pages',
+ }}]);
+$('#killpanel').innerHTML =
+ `<h3 style="margin:2px 0 6px;font-size:15px">__oom_kill_process() — the execution order matters</h3>`+
+ renderCode([{f:'mm/oom_kill.c:922',lines:[
+  ['static void __oom_kill_process(struct task_struct *victim, const char *message)',0],
+  ['{',0],
+  ['\t…',0],
+  ['\tdo_send_sig_info(SIGKILL, SEND_SIG_PRIV, victim, PIDTYPE_TGID);  ',1],
+  ['\tmark_oom_victim(victim);                                          ',2],
+  ['\tpr_err("%s: Killed process %d (%s) total-vm:%lukB, anon-rss:%lukB, …\\n", …);  ',3],
+  ['\t…',0],
+  ['\tfor_each_process(p)',0],
+  ['\t\tif (process_shares_mm(p, mm) && !same_thread_group(p, victim))',0],
+  ['\t\t\tdo_send_sig_info(SIGKILL, …, p, PIDTYPE_TGID);      ',4],
+  ['\tif (can_oom_reap)',0],
+  ['\t\tqueue_oom_reaper(victim);                                ',5],
+  ['}'],],notes:{
+  1:'SIGKILL <i>before</i> reserve access — so the victim cannot squander the memory reserves it is about to be granted while dying',
+  2:'mark_oom_victim() sets TIF_MEMDIE: from now on python3 may allocate <i>below the min watermark</i> (ALLOC_NO_WATERMARKS) — it needs memory to be able to exit and free its 17 GB',
+  3:'the last line of your log — printed between the SIGKILL and the reaper: it describes a kill already in progress',
+  4:'every other process sharing the same mm (vfork\'d / cloned siblings) is killed too, so nobody holds the address space alive',
+  5:'the <b>OOM reaper</b>: an async kernel thread that unmaps the victim\'s anon address space immediately, so memory is freed even if the victim is stuck in an uninterruptible syscall. Your dmesg would normally continue with <code>oom_reaper: reaped process 27554 (python3), now anon-rss:0kB …</code>',
+ }}]);
+
+/* ================= kill line tokens ================= */
+const KLT = {
+ k1:[
+  ['constraint=CONSTRAINT_NONE','why memory ran out — from <code>constrained_alloc()</code> (mm/oom_kill.c:249): <b>CONSTRAINT_NONE = the whole machine is out</b>. Alternatives you could have seen: <code>CONSTRAINT_MEMCG</code> (one cgroup hit its limit — a very different fix: raise the limit), <code>CONSTRAINT_CPUSET</code> / <code>CONSTRAINT_MEMORY_POLICY</code> (the allocation was boxed into a subset of nodes).'],
+  ['nodemask=(null)','no NUMA policy nodemask was in effect — printed with <code>%*pbl</code>; a NULL mask renders as "(null)". Single-node laptop: nothing to restrict.'],
+  ['cpuset=/','the <b>faulting task</b> (pi) lives in the root cpuset cgroup — no memory-placement restriction (<code>cpuset_print_current_mems_allowed()</code>, kernel/cgroup/cpuset.c:4334).'],
+  ['mems_allowed=0','pi is allowed to allocate from node 0 (the mask prints the set bits — here just bit 0).'],
+  ['global_oom','no memcg limit was involved — there would be an <code>oom_memcg=…</code> token instead (<code>mem_cgroup_print_oom_context()</code>, mm/memcontrol.c). The kill may take memory from anywhere.'],
+  ['task_memcg=/user.slice/user-1000…','the <b>victim\'s</b> memory cgroup: your systemd login-session scope. Informational — it matters if you ever enable group-oom (<code>memory.oom.group</code>).'],
+ ],
+ k2:[
+  ['total-vm:17717984kB','python3\'s total virtual address space: 4,429,496 pages. Virtual ≠ RAM — mostly untouched mappings.'],
+  ['anon-rss:14486192kB','the real footprint: 3,621,548 pages ≈ <b>13.8 GiB of anonymous memory</b> (heap/stack data) resident in RAM.'],
+  ['pgtables:34648kB','its page tables: 35,479,552 bytes of PTEs = 8,662 pages — which even scored in the badness formula.'],
+ ],
+};
+document.querySelectorAll('.klt').forEach(kl=>{
+ const exps=KLT[kl.dataset.k];
+ kl.querySelector('.kexp').innerHTML=exps.map(e=>`<div style="margin:6px 0"><code>${esc(e[0])}</code> — ${e[1]}</div>`).join('');
+ kl.onclick=()=>kl.classList.toggle('open');
+});
+
+/* ================= cheat sheet ================= */
+const CHEAT = [
+ ['pi invoked oom-killer: gfp_mask=…, order=0, oom_score_adj=0','mm/oom_kill.c:462 dump_header()','the allocation request card: flags, size (2^order pages), the <i>invoker\'s</i> kill-bias'],
+ ['CPU: 0 UID: 1000 PID: 8920 Comm: pi Tainted: P OE','lib/dump_stack.c:51 dump_stack_print_info()','P/O/E taint = proprietary + out-of-tree + unsigned module — the NVIDIA driver'],
+ ['Hardware name: LENOVO 82XT…','lib/dump_stack.c:63','DMI identification string'],
+ ['Call Trace: / <TASK> … </TASK>','arch/x86/kernel/dumpstack.c:186','kernel-stack unwind; <TASK> wraps the task-stack portion; "?" marks unreliable frames'],
+ ['RIP: 0033:… / RSP: 002b / RAX…R15','arch/x86/kernel/dumpstack.c:154 show_regs_if_on_stack()','userspace registers found in the pt_regs the trap pushed; 0033/002b = user segments (ring 3)'],
+ ['Code: Unable to access opcode bytes…','arch/x86/kernel/dumpstack.c:113 show_opcodes()','failed to read 42 bytes before RIP — that user page isn\'t mapped (same memory crunch)'],
+ ['Mem-Info: + global counters','mm/show_mem.c:183 show_free_areas()','system-wide VM counters, units = pages: the anon-vs-file autopsy'],
+ ['Node 0 …kB line','mm/show_mem.c:211','same counters per NUMA node, units = kB (+ THP, pagetables, kernel stacks…)'],
+ ['Node 0 <zone> free/min/low/high…','mm/show_mem.c:295','per-zone state: watermarks, LRU split, PCP lists, present vs managed'],
+ ['lowmem_reserve[]','mm/page_alloc.c:6069','extra free pages a lower zone keeps, so higher-zone allocations cannot drain it'],
+ ['Node 0 <zone>: 449*4kB (UME) …','mm/show_mem.c:360 + show_migration_types()','buddy inventory per order; U/M/E = which migratetype free lists are non-empty'],
+ ['hugepages_total/free/surp','mm/hugetlb.c:4953','hugetlb pool per size (unused here)'],
+ ['N pages RAM / reserved / hwpoisoned','mm/show_mem.c:408','present vs managed memory; hwpoison = memory-failure retirements'],
+ ['Tasks state (…in pages) + the table','mm/oom_kill.c:397 dump_task()','per-process rss/swap/pgtables + oom_score_adj — the scoring inputs'],
+ ['oom-kill:constraint=… line','mm/oom_kill.c:449 dump_oom_victim()','one-line context: global vs memcg/cpuset, victim identity'],
+ ['Out of memory: Killed process …','mm/oom_kill.c:955 __oom_kill_process()','the verdict; printed after SIGKILL, before the oom reaper runs'],
+];
+$('#cheattbl').innerHTML=CHEAT.map(c=>`<tr><td class="w">${esc(c[0])}</td><td class="f">${esc(c[1])}</td><td class="m">${c[2]}</td></tr>`).join('');
+
+/* ================= tour ================= */
+const STEPS=[
+ {el:'s-story',  t:'① The story',        x:'A page fault in pi ran out of planet. Follow the pulse through the pipeline.'},
+ {el:'s-trigger',t:'② The trigger',      x:'Decode gfp_mask — the "how badly do you want it" flags of the failed allocation.'},
+ {el:'s-trace',  t:'③ The stack',        x:'Click frames, or press auto-walk. Dashed frames were inlined. Note how the top half is just the report printing itself.'},
+ {el:'s-mem',    t:'④ The starvation',   x:'14.2 GiB anon, 1 MB page cache, swap full — and why DMA32\'s 59 MB couldn\'t help (tick the box on the zone cards).'},
+ {el:'s-victim', t:'⑤ The scoring',      x:'rss + swap + pagetables + bias. Sort the table, then try protecting python3 and see who dies instead.'},
+ {el:'s-kill',   t:'⑥ The kill',         x:'Click the highlighted tokens; mind the execution order — SIGKILL before reserves, reaper after.'},
+ {el:'s-cheat',  t:'⑦ The cheat sheet',  x:'Every log block ↔ the exact function that printed it. The raw log is at the bottom.'},
+];
+let step=0;
+function paintStep(){
+ const s=STEPS[step];
+ $('#narr').innerHTML=`<b>${s.t}</b><span>${s.x}</span><span class="st">step ${step+1}/${STEPS.length} · ←/→</span>`;
+ document.querySelectorAll('.dot').forEach((d,j)=>d.classList.toggle('on',j===step));
+ $('#tprev').disabled=step===0; $('#tnext').disabled=step===STEPS.length-1;
+}
+function setStep(i,scroll=true){
+ step=Math.max(0,Math.min(STEPS.length-1,i));
+ paintStep();
+ document.querySelectorAll('section').forEach(sec=>sec.classList.remove('lit'));
+ const el=document.getElementById(STEPS[step].el);
+ el.classList.add('lit');
+ if(scroll) el.scrollIntoView({behavior:'smooth',block:'start'});
+}
+STEPS.forEach((s,i)=>{
+ const d=document.createElement('button'); d.className='dot'; d.onclick=()=>setStep(i); $('#tdots').appendChild(d);
+});
+$('#tprev').onclick=()=>setStep(step-1);
+$('#tnext').onclick=()=>setStep(step+1);
+document.addEventListener('keydown',e=>{
+ if(e.key==='ArrowRight'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){setStep(step+1);e.preventDefault();}
+ if(e.key==='ArrowLeft'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){setStep(step-1);e.preventDefault();}
+});
+paintStep();
+
+/* raw log (embedded) */
+$('#rawlogpre').textContent = document.getElementById('rawlog-data').textContent;
+</script></body>
+</html>

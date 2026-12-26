@@ -1,0 +1,162 @@
+Dec 07 19:55:05 bogon kernel: pi invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=0
+Dec 07 19:55:05 bogon kernel: CPU: 0 UID: 1000 PID: 8920 Comm: pi Tainted: P           OE      6.12.95+deb12-amd64 #1  Debian 6.12.95-1~bpo12+1
+Dec 07 19:55:05 bogon kernel: Tainted: [P]=PROPRIETARY_MODULE, [O]=OOT_MODULE, [E]=UNSIGNED_MODULE
+Dec 07 19:55:05 bogon kernel: Hardware name: LENOVO 82XT/LNVNB161216, BIOS LYCN48WW 01/07/2026
+Dec 07 19:55:05 bogon kernel: Call Trace:
+Dec 07 19:55:05 bogon kernel:  <TASK>
+Dec 07 19:55:05 bogon kernel:  dump_stack_lvl+0x64/0x80
+Dec 07 19:55:05 bogon kernel:  dump_header+0x43/0x1d0
+Dec 07 19:55:05 bogon kernel:  oom_kill_process+0xfa/0x200
+Dec 07 19:55:05 bogon kernel:  out_of_memory+0x257/0x520
+Dec 07 19:55:05 bogon kernel:  __alloc_pages_slowpath.constprop.0+0x67f/0xe00
+Dec 07 19:55:05 bogon kernel:  __alloc_pages_noprof+0x2ef/0x310
+Dec 07 19:55:05 bogon kernel:  alloc_pages_mpol_noprof+0x8f/0x1e0
+Dec 07 19:55:05 bogon kernel:  folio_alloc_noprof+0x5b/0xb0
+Dec 07 19:55:05 bogon kernel:  __filemap_get_folio+0x1ae/0x300
+Dec 07 19:55:05 bogon kernel:  filemap_fault+0x647/0xd40
+Dec 07 19:55:05 bogon kernel:  ? srso_alias_return_thunk+0x5/0xfbef5
+Dec 07 19:55:05 bogon kernel:  __do_fault+0x30/0x170
+Dec 07 19:55:05 bogon kernel:  do_fault+0x2a8/0x4d0
+Dec 07 19:55:05 bogon kernel:  __handle_mm_fault+0x7bb/0xf90
+Dec 07 19:55:05 bogon kernel:  handle_mm_fault+0x180/0x2d0
+Dec 07 19:55:05 bogon kernel:  do_user_addr_fault+0x20c/0x670
+Dec 07 19:55:05 bogon kernel:  exc_page_fault+0x76/0x190
+Dec 07 19:55:05 bogon kernel:  asm_exc_page_fault+0x26/0x30
+Dec 07 19:55:05 bogon kernel: RIP: 0033:0x1429500
+Dec 07 19:55:05 bogon kernel: Code: Unable to access opcode bytes at 0x14294d6.
+Dec 07 19:55:05 bogon kernel: RSP: 002b:00007fff89cd4128 EFLAGS: 00010202
+Dec 07 19:55:05 bogon kernel: RAX: 0000000000000000 RBX: 00000000000000a9 RCX: 00001deb10980139
+Dec 07 19:55:05 bogon kernel: RDX: 0000000000000000 RSI: 0000000000000168 RDI: 000000001ef60000
+Dec 07 19:55:05 bogon kernel: RBP: 00007fff89cd4150 R08: 0000000000000000 R09: 00001131f4f1fdc1
+Dec 07 19:55:05 bogon kernel: R10: 0000000000000000 R11: 0000000000000036 R12: 000000001ef60000
+Dec 07 19:55:05 bogon kernel: R13: 0000000000000168 R14: 00001deb10980139 R15: 0000000000000000
+Dec 07 19:55:05 bogon kernel:  </TASK>
+Dec 07 19:55:05 bogon kernel: Mem-Info:
+Dec 07 19:55:05 bogon kernel: active_anon:1308376 inactive_anon:2396236 isolated_anon:0
+                               active_file:88 inactive_file:155 isolated_file:0
+                               unevictable:1449 dirty:5 writeback:8
+                               slab_reclaimable:15889 slab_unreclaimable:38260
+                               mapped:4268 shmem:661 pagetables:14632
+                               sec_pagetables:1327 bounce:0
+                               kernel_misc_reclaimable:0
+                               free:36417 free_pcp:338 free_cma:0
+Dec 07 19:55:05 bogon kernel: Node 0 active_anon:5233504kB inactive_anon:9584944kB active_file:352kB inactive_file:620kB unevictable:5796kB isolated(anon):0kB isolated(file):0kB mapped:17072kB dirty:20kB writeback:32kB shmem:2644kB shmem_thp:0kB shmem_pmdmapped:0kB anon_thp:110592kB writeback_tmp:0kB kernel_stack:9472kB pagetables:58528kB sec_pagetables:5308kB all_unreclaimable? no
+Dec 07 19:55:05 bogon kernel: Node 0 DMA free:13312kB boost:0kB min:64kB low:80kB high:96kB reserved_highatomic:0KB active_anon:0kB inactive_anon:0kB active_file:0kB inactive_file:0kB unevictable:0kB writepending:0kB present:15992kB managed:15360kB mlocked:0kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB
+Dec 07 19:55:05 bogon kernel: lowmem_reserve[]: 0 2001 14963 14963 14963
+Dec 07 19:55:05 bogon kernel: Node 0 DMA32 free:60456kB boost:0kB min:9396kB low:11744kB high:14092kB reserved_highatomic:0KB active_anon:6028kB inactive_anon:2170796kB active_file:0kB inactive_file:504kB unevictable:0kB writepending:4kB present:2309884kB managed:2243256kB mlocked:0kB bounce:0kB free_pcp:1352kB local_pcp:0kB free_cma:0kB
+Dec 07 19:55:05 bogon kernel: lowmem_reserve[]: 0 0 12961 12961 12961
+Dec 07 19:55:05 bogon kernel: Node 0 Normal free:71900kB boost:0kB min:58116kB low:72644kB high:87172kB reserved_highatomic:0KB active_anon:4006724kB inactive_anon:8634900kB active_file:280kB inactive_file:844kB unevictable:5796kB writepending:48kB present:13601792kB managed:13279684kB mlocked:5796kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB
+Dec 07 19:55:05 bogon kernel: lowmem_reserve[]: 0 0 0 0 0
+Dec 07 19:55:05 bogon kernel: Node 0 DMA: 0*4kB 0*8kB 0*16kB 0*32kB 0*64kB 0*128kB 0*256kB 0*512kB 1*1024kB (U) 2*2048kB (UM) 2*4096kB (M) = 13312kB
+Dec 07 19:55:05 bogon kernel: Node 0 DMA32: 18*4kB (UME) 7*8kB (UM) 76*16kB (UM) 19*32kB (UME) 7*64kB (UME) 9*128kB (UME) 4*256kB (UE) 4*512kB (UE) 6*1024kB (UME) 3*2048kB (UME) 10*4096kB (M) = 59872kB
+Dec 07 19:55:05 bogon kernel: Node 0 Normal: 449*4kB (UME) 493*8kB (UME) 614*16kB (UME) 463*32kB (UME) 265*64kB (UE) 112*128kB (UME) 43*256kB (UE) 0*512kB 0*1024kB 0*2048kB 0*4096kB = 72684kB
+Dec 07 19:55:05 bogon kernel: Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=1048576kB
+Dec 07 19:55:05 bogon kernel: Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=2048kB
+Dec 07 19:55:05 bogon kernel: 6042 total pagecache pages
+Dec 07 19:55:05 bogon kernel: 3615 pages in swap cache
+Dec 07 19:55:05 bogon kernel: Free swap  = 0kB
+Dec 07 19:55:05 bogon kernel: Total swap = 4194300kB
+Dec 07 19:55:05 bogon kernel: 3981917 pages RAM
+Dec 07 19:55:05 bogon kernel: 0 pages HighMem/MovableOnly
+Dec 07 19:55:05 bogon kernel: 97342 pages reserved
+Dec 07 19:55:05 bogon kernel: 0 pages hwpoisoned
+Dec 07 19:55:05 bogon kernel: Tasks state (memory values in pages):
+Dec 07 19:55:05 bogon kernel: [  pid  ]   uid  tgid total_vm      rss rss_anon rss_file rss_shmem pgtables_bytes swapents oom_score_adj name
+Dec 07 19:55:05 bogon kernel: [    487]     0   487    31848      697        0      697         0   241664      224          -250 systemd-journal
+Dec 07 19:55:05 bogon kernel: [    520]     0   520     7308      534       32      502         0    86016      768         -1000 systemd-udevd
+Dec 07 19:55:05 bogon kernel: [    845]   997   845    22649      535        0      535         0    77824      256             0 systemd-timesyn
+Dec 07 19:55:05 bogon kernel: [    874]     0   874    59706     1240        0     1240         0   102400      640             0 accounts-daemon
+Dec 07 19:55:05 bogon kernel: [    876]   104   876     2099      548        0      548         0    53248       64             0 avahi-daemon
+Dec 07 19:55:05 bogon kernel: [    878]     0   878     3242      763        0      763         0    65536      160             0 bluetoothd
+Dec 07 19:55:05 bogon kernel: [    880]     0   880     1654      430        0      430         0    49152       32             0 cron
+Dec 07 19:55:05 bogon kernel: [    881]   100   881     2704      845      160      685         0    69632      192          -900 dbus-daemon
+Dec 07 19:55:05 bogon kernel: [    885]     0   885    57509     1360       96     1264         0    81920        0             0 low-memory-moni
+Dec 07 19:55:05 bogon kernel: [    887]   996   887    77768     1261        0     1261         0   114688      864             0 polkitd
+Dec 07 19:55:05 bogon kernel: [    889]     0   889    59250     1194        0     1194         0    98304      192             0 power-profiles-
+Dec 07 19:55:05 bogon kernel: [    890]     0   890    58319     1270        0     1270         0    90112      160             0 switcheroo-cont
+Dec 07 19:55:05 bogon kernel: [    891]     0   891    12493      809       68      741         0    98304      288             0 systemd-logind
+Dec 07 19:55:05 bogon kernel: [    892]     0   892     4156      673       32      641         0    73728      192             0 systemd-machine
+Dec 07 19:55:05 bogon kernel: [    893]     0   893    98717     1262        0     1262         0   135168      608             0 udisksd
+Dec 07 19:55:05 bogon kernel: [    901]   104   901     2031      227        2      225         0    49152       64             0 avahi-daemon
+Dec 07 19:55:05 bogon kernel: [    937]   113   937     1651      425        2      423         0    57344       64             0 nvidia-persiste
+Dec 07 19:55:05 bogon kernel: [    976]     0   976    64800     1686      288     1398         0   143360      768             0 NetworkManager
+Dec 07 19:55:05 bogon kernel: [    977]     0   977     4363      459        0      459         0    77824      352             0 wpa_supplicant
+Dec 07 19:55:05 bogon kernel: [    993]   116   993      620      361        0      361         0    45056        0             0 uml_switch
+Dec 07 19:55:05 bogon kernel: [   1008]     0  1008    60903     1213        0     1213         0   110592      448             0 ModemManager
+Dec 07 19:55:05 bogon kernel: [   1059]     0  1059    77094     1230        0     1230         0    94208      480             0 lightdm
+Dec 07 19:55:05 bogon kernel: [   1064]     0  1064     3865      591       32      559         0    73728      288         -1000 sshd
+Dec 07 19:55:05 bogon kernel: [   1085]     0  1085  6569671    16349    12516     3242       591   942080     7680             0 Xorg
+Dec 07 19:55:05 bogon kernel: [   1086]     0  1086     1470      404        0      404         0    53248       32             0 agetty
+Dec 07 19:55:05 bogon kernel: [   1153]   109  1153     5677      442        0      442         0    57344       64             0 rtkit-daemon
+Dec 07 19:55:05 bogon kernel: [   1330]     0  1330    58534     1343      128     1215         0    94208      192             0 upowerd
+Dec 07 19:55:05 bogon kernel: [   1341]     0  1341    40605     1646      408     1238         0    86016        0             0 lightdm
+Dec 07 19:55:05 bogon kernel: [   1349]  1000  1349     4932      625       32      593         0    86016      544           100 systemd
+Dec 07 19:55:05 bogon kernel: [   1350]  1000  1350    42401      608      357      251         0    94208      576           100 (sd-pam)
+Dec 07 19:55:05 bogon kernel: [   1365]  1000  1365    17780      749        0      749         0   126976     1408           200 pipewire
+Dec 07 19:55:05 bogon kernel: [   1367]  1000  1367   102899     1283       15     1268         0   303104     1984           200 wireplumber
+Dec 07 19:55:05 bogon kernel: [   1368]  1000  1368     9213      987        0      987         0   102400      960           200 pipewire-pulse
+Dec 07 19:55:05 bogon kernel: [   1370]  1000  1370    59981     1227        0     1227         0   110592      288           200 gnome-keyring-d
+Dec 07 19:55:05 bogon kernel: [   1371]  1000  1371     2435      488        0      488         0    65536      192           200 dbus-daemon
+Dec 07 19:55:05 bogon kernel: [   1379]  1000  1379    59382     1205        0     1205         0   106496      224           200 gvfsd
+Dec 07 19:55:05 bogon kernel: [   1384]  1000  1384    76636     1094       55     1039         0   204800     2240             0 i3
+Dec 07 19:55:05 bogon kernel: [   1386]  1000  1386    95097     1208        0     1208         0    98304      224           200 gvfsd-fuse
+Dec 07 19:55:05 bogon kernel: [   1463]  1000  1463     1928      161       18      143         0    40960      160             0 ssh-agent
+Dec 07 19:55:05 bogon kernel: [   1474]  1000  1474   142720    10508     8915     1593         0   438272     2624             0 fcitx5
+Dec 07 19:55:05 bogon kernel: [   1670]  1000  1670      646      349        0      349         0    49152        0             0 sh
+Dec 07 19:55:05 bogon kernel: [   1676]  1000  1676   155909     2066      827     1239         0   270336     1472             0 nm-applet
+Dec 07 19:55:05 bogon kernel: [   1681]  1000  1681    72206     1115       32     1083         0   114688      544             0 i3bar
+Dec 07 19:55:05 bogon kernel: [   1788]  1000  1788   157356     2275     1043     1232         0   294912     1024           200 tracker-miner-f
+Dec 07 19:55:05 bogon kernel: [   1790]  1000  1790      646      386        0      386         0    45056        0             0 sh
+Dec 07 19:55:05 bogon kernel: [   1792]  1000  1792    58180      639       32      607         0   102400      192             0 i3status
+Dec 07 19:55:05 bogon kernel: [   1796]  1000  1796    77810     1290        0     1290         0   110592      224           200 at-spi-bus-laun
+Dec 07 19:55:05 bogon kernel: [   1809]  1000  1809     2286      651       32      619         0    57344       96           200 dbus-daemon
+Dec 07 19:55:05 bogon kernel: [   1822]   117  1822     7666      494       27      467         0    98304     3136             0 exim4
+Dec 07 19:55:05 bogon kernel: [   1835]  1000  1835    87895     1257        0     1257         0   143360      512           200 gvfs-udisks2-vo
+Dec 07 19:55:05 bogon kernel: [   1843]  1000  1843    69409     1262        0     1262         0   167936     2240           200 gvfs-gphoto2-vo
+Dec 07 19:55:05 bogon kernel: [   1847]  1000  1847    58384     1214        0     1214         0    90112      160           200 gvfs-goa-volume
+Dec 07 19:55:05 bogon kernel: [   1851]  1000  1851   202801     1320        0     1320         0   364544     2720           200 goa-daemon
+Dec 07 19:55:05 bogon kernel: [   1862]  1000  1862    59179     1251        0     1251         0    94208      160           200 xdg-permission-
+Dec 07 19:55:05 bogon kernel: [   1873]  1000  1873    78114     1274        0     1274         0   110592      288           200 goa-identity-se
+Dec 07 19:55:05 bogon kernel: [   1878]  1000  1878    78235     1221        0     1221         0   118784      320           200 gvfs-afc-volume
+Dec 07 19:55:05 bogon kernel: [   1887]  1000  1887    58375     1285        0     1285         0    90112      192           200 gvfs-mtp-volume
+Dec 07 19:55:05 bogon kernel: [   1935]  1000  1935    41118     1230        0     1230         0    90112      224           200 at-spi2-registr
+Dec 07 19:55:05 bogon kernel: [   1947]  1000  1947      646      352        0      352         0    40960        0             0 sh
+Dec 07 19:55:05 bogon kernel: [   1948]  1000  1948    60098      835      265      570         0   233472     1056             0 st
+Dec 07 19:55:05 bogon kernel: [   1951]  1000  1951     3157      458        0      458         0    65536     1504             0 bash
+Dec 07 19:55:05 bogon kernel: [   2180]  1000  2180   134640     1347       63     1284         0   155648      928           200 dunst
+Dec 07 19:55:05 bogon kernel: [   2471]  1000  2471     2005      514        0      514         0    57344       96             0 tmux: client
+Dec 07 19:55:05 bogon kernel: [   2473]  1000  2473     2556      558      269      289         0    61440      128             0 tmux: server
+Dec 07 19:55:05 bogon kernel: [   2474]  1000  2474     3623      545        0      545         0    61440     1632             0 bash
+Dec 07 19:55:05 bogon kernel: [   3239]  1000  3239   172329     1270       65     1205         0   180224      640           200 xdg-desktop-por
+Dec 07 19:55:05 bogon kernel: [   3250]  1000  3250   133523     1232        0     1232         0   139264      192           200 xdg-document-po
+Dec 07 19:55:05 bogon kernel: [   3264]  1000  3264      622      439        0      439         0    49152        0           200 fusermount3
+Dec 07 19:55:05 bogon kernel: [   3268]  1000  3268   349650     2745      770     1399       576   491520     5632           200 xdg-desktop-por
+Dec 07 19:55:05 bogon kernel: [   3287]  1000  3287    84364     1480      128     1352         0   151552      800           200 xdg-desktop-por
+Dec 07 19:55:05 bogon kernel: [   8920]  1000  8920  5594861    12511    11940      571         0  3325952    21984             0 pi
+Dec 07 19:55:05 bogon kernel: [   8953]  1000  8953   103390      612        0      612         0   540672    47008             0 python
+Dec 07 19:55:05 bogon kernel: [   8955]  1000  8955   255194     1019      515      504         0   917504     4032             0 node
+Dec 07 19:55:05 bogon kernel: [   9482]  1000  9482     3494      507        0      507         0    77824     1472             0 bash
+Dec 07 19:55:05 bogon kernel: [   9743]     0  9743     1675      348        0      348         0    53248      160             0 mount.ntfs
+Dec 07 19:55:05 bogon kernel: [   9964]  1000  9964     4281      560        0      560         0    73728     1568             0 vi
+Dec 07 19:55:05 bogon kernel: [  14551]  1000 14551     1735      461       32      429         0    53248       32             0 bash
+Dec 07 19:55:05 bogon kernel: [  14554]  1000 14554 19367333     5432     4089     1315        28  1462272    23136             0 DOVE
+Dec 07 19:55:05 bogon kernel: [  14581]  1000 14581 18371133     1565      240     1325         0   512000     2592             0 WebKitNetworkPr
+Dec 07 19:55:05 bogon kernel: [  14585]  1000 14585 18512321    26521    25112     1302       107  1441792     5603             0 WebKitWebProces
+Dec 07 19:55:05 bogon kernel: [  14625]  1000 14625    39183     1201        0     1201         0    77824      224           200 dconf-service
+Dec 07 19:55:05 bogon kernel: [  14769]  1000 14769   319916     3641     3611       30         0   245760     1264             0 dove-core
+Dec 07 19:55:05 bogon kernel: [  15422]  1000 15422     3178      464        0      464         0    61440     1504             0 bash
+Dec 07 19:55:05 bogon kernel: [  15654]  1000 15654  5594155     3446     2837      609         0  3117056    28192             0 pi
+Dec 07 19:55:05 bogon kernel: [  15686]  1000 15686   103390      506        0      506         0   548864    47264             0 python
+Dec 07 19:55:05 bogon kernel: [  15688]  1000 15688   255195      495       72      423         0   925696     4480             0 node
+Dec 07 19:55:05 bogon kernel: [  16498]  1000 16498    77911     1230        0     1230         0   106496      288           200 gvfsd-trash
+Dec 07 19:55:05 bogon kernel: [  16536]  1000 16536    96416     1312        0     1312         0   110592      288           200 gvfsd-network
+Dec 07 19:55:05 bogon kernel: [  16550]  1000 16550    78436     1311        0     1311         0   118784      288           200 gvfsd-dnssd
+Dec 07 19:55:05 bogon kernel: [  17529]  1000 17529     1753      276        3      273         0    53248       64             0 xclip
+Dec 07 19:55:05 bogon kernel: [  19022]  1000 19022     3494      540        0      540         0    61440     1504             0 bash
+Dec 07 19:55:05 bogon kernel: [  19302]  1000 19302   271563     1615      262     1353         0   868352    49536             0 zathura
+Dec 07 19:55:05 bogon kernel: [  27553]  1000 27553     1736      431        0      431         0    61440       64             0 bash
+Dec 07 19:55:05 bogon kernel: [  27554]  1000 27554  4429496  3622116  3621548      568         0 35479552   743008             0 python3
+Dec 07 19:55:05 bogon kernel: [  27627]     0 27627     1900      513        0      513         0    53248       33             0 cron
+Dec 07 19:55:05 bogon kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/user.slice/user-1000.slice/session-2.scope,task=python3,pid=27554,uid=1000
+Dec 07 19:55:05 bogon kernel: Out of memory: Killed process 27554 (python3) total-vm:17717984kB, anon-rss:14486192kB, file-rss:2272kB, shmem-rss:0kB, UID:1000 pgtables:34648kB oom_score_adj:0
+
