@@ -17,5 +17,5 @@ Hand-over-hand(lock coupling) is a way to scale the locked linked list. But in p
 * Queue
 Textbook use Michael and Scott Concurrent Queue, I feel this thinking a little like the sentinel in common data structure.
 
-* Hast Table
+* Hash Table
 Implemented by concurrent linked list.
